@@ -3,6 +3,7 @@ import json
 import os
 import time
 import threading
+from collections import deque
 
 import openpilot.cereal.messaging as messaging
 
@@ -24,6 +25,7 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.alternative_experience import get_alternative_experience
 from openpilot.selfdrive.car.card_diagnostics import invalid_can_messages, should_log_card_diagnostics
 from openpilot.selfdrive.car.cruise import VCruiseCarrot
+from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
 from openpilot.selfdrive.car.car_specific import MockCarState
 from openpilot.selfdrive.car.openpilot_toggle import CruiseMainOpenpilotToggle
 from openpilot.selfdrive.car.tesla_turn_signals import TeslaTurnSignals
@@ -86,6 +88,12 @@ class Car:
   CP: car.CarParams
 
   def __init__(self, CI=None) -> None:
+    # ESP32 CRUISE_BUTTON MAIN/CANCEL/RES/SET: active in normal driving as well as opsim.
+    self.sim_buttons = True
+    self.carrot_button_synced = False
+    self.carrot_button_ids = deque(maxlen=64)
+    self.carrot_pending_set = False
+    self.carrot_cancel_resumable = False
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'carrotMan', 'longitudinalPlan',
                                    'radarState', 'modelV2', 'drivingModelData', 'customReservedRawData0', 'amapNavi',
@@ -230,6 +238,95 @@ class Car:
     self.tesla_signal_status = self.tesla_signals.status
     self.tesla_signal_log_ns = now
 
+  def _carrot_buttons(self, cs):
+    # Check eligibility every 100Hz frame so a brief brake/gas tap or gear shift
+    # between carrotMan ticks clears cancel-to-resume, and MAIN->SET fires promptly.
+    now = time.monotonic()
+    cp, state = self.CP, self.CI.CS
+    ev = structs.CarState.ButtonEvent
+    prior = bool(cs.buttonEvents)
+    if cp.brand == 'hyundai' and (state.main_buttons[-1] or state.cruise_buttons[-1]):
+      prior = True
+    cc = self.sm['carControl']
+    cc_fresh = (self.sm.valid['carControl'] and self.sm.alive['carControl'] and
+                0 <= now - self.sm.logMonoTime['carControl'] * 1e-9 < 0.3)
+    eligible = (cp.brand not in ('body', 'mock') and not cp.pcmCruise and
+                cp.openpilotLongitudinalControl and cs.canValid and
+                cs.cruiseState.available and not cs.brakePressed and
+                not cs.gasPressed and cs.gearShifter == structs.CarState.GearShifter.drive and
+                cc_fresh)
+    if not eligible or prior:
+      self.carrot_cancel_resumable = False
+
+    pending_set = self.carrot_pending_set
+    self.carrot_pending_set = False
+    if prior:
+      return
+    if pending_set and eligible and not cc.enabled and cs.vEgo > 0:
+      cs.buttonEvents = [ev(type=ev.Type.decelCruise, pressed=p) for p in (True, False)]
+      cs.buttonEnable = state.update_button_enable(cs.buttonEvents)
+      return
+
+    # Seed from the first snapshot instead of replaying a latched command.
+    msg = get_carrot_man(self.sm)
+    if msg is None:
+      self.carrot_button_synced = False
+      return
+    if not self.sm.updated['carrotMan']:
+      return
+    first = not self.carrot_button_synced
+    self.carrot_button_synced = True
+    idx = msg.carrotCmdIndex
+    if msg.carrotCmd != 'CRUISE_BUTTON' or idx <= 0 or idx in self.carrot_button_ids:
+      return
+    self.carrot_button_ids.append(idx)
+    if first or not 0 <= now - self.sm.logMonoTime['carrotMan'] * 1e-9 <= 0.4:
+      return
+    arg = msg.carrotArg
+    if arg not in ('MAIN', 'CANCEL', 'RES', 'SET') or cp.brand in ('body', 'mock'):
+      return
+    if cp.pcmCruise or not cp.openpilotLongitudinalControl or not cs.canValid:
+      return
+    if cs.gearShifter != structs.CarState.GearShifter.drive:
+      return
+
+    was_cancelled = self.carrot_cancel_resumable
+    self.carrot_cancel_resumable = False
+
+    if arg == 'MAIN':
+      # Only the legacy Hyundai software latch is supported here.
+      if cp.brand != 'hyundai' or type(state).__module__ != 'opendbc.car.hyundai.carstate':
+        return
+      from opendbc.car.hyundai.values import HyundaiFlags
+      from opendbc.car.hyundai.carstate import READY_COUNT_OK
+      if cp.flags & HyundaiFlags.CANFD or state.controls_ready_count < READY_COUNT_OK:
+        return
+      if not state.main_enabled and (cs.gasPressed or cs.brakePressed):
+        return
+      was_main = bool(state.main_enabled)
+      state.main_enabled = not was_main
+      cs.buttonEvents = [ev(type=ev.Type.mainCruise, pressed=p) for p in (True, False)]
+      self.carrot_pending_set = (not was_main and not cs.cruiseState.available and
+                                 not cs.brakePressed and not cs.gasPressed and cs.vEgo > 0)
+      return
+
+    if arg == 'CANCEL':
+      if cc_fresh and cc.enabled:
+        self.carrot_cancel_resumable = eligible
+        cs.buttonEvents = [ev(type=ev.Type.cancel, pressed=p) for p in (True, False)]
+      elif was_cancelled and eligible:
+        cs.buttonEvents = [ev(type=ev.Type.accelCruise, pressed=p) for p in (True, False)]
+        cs.buttonEnable = state.update_button_enable(cs.buttonEvents)
+      else:
+        cs.buttonEvents = [ev(type=ev.Type.cancel, pressed=p) for p in (True, False)]
+      return
+
+    if not eligible:
+      return
+    kind = ev.Type.accelCruise if arg == 'RES' else ev.Type.decelCruise
+    cs.buttonEvents = [ev(type=kind, pressed=p) for p in (True, False)]
+    cs.buttonEnable = state.update_button_enable(cs.buttonEvents)
+
   def state_update(self) -> car.CarState:
     """carState update loop, driven by can"""
 
@@ -262,6 +359,8 @@ class Car:
       self.params.put_nonblocking("CanParserResult", can_result)
 
     self.sm.update(0)
+    if self.sim_buttons:
+      self._carrot_buttons(CS)
     sm_done_ns = time.monotonic_ns()
     if self.CP.brand == "tesla":
       signal_now = can_list[-1][0] if REPLAY and can_list else time.clock_gettime_ns(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
