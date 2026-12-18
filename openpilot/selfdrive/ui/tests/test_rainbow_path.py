@@ -95,32 +95,35 @@ class TestRainbowPath(unittest.TestCase):
         self.assertLess(float(ch.outline[1][1]), float(ch.outline[0][1]), f"{name} chevron must stay forward ∧")
       arrow_colors[name] = dyn.arrow_rgb()
 
-    # Cruise = white
-    self.assertGreater(min(arrow_colors["cruise"]), 240)
-    # Accel = green
-    self.assertGreater(arrow_colors["accel"][1], 220)
-    self.assertLess(arrow_colors["accel"][0], 90)
-    # Decel = orange
+    # Cruise = fresh green (G dominates over R and B)
+    self.assertGreater(arrow_colors["cruise"][1], 230)
+    self.assertGreater(arrow_colors["cruise"][1], arrow_colors["cruise"][0] + 80)
+    # Accel = deeper/purer green than cruise (lower R and B as green intensifies!)
+    self.assertGreater(arrow_colors["accel"][1], 210)
+    self.assertLess(arrow_colors["accel"][0], arrow_colors["cruise"][0] - 50)
+    self.assertLess(arrow_colors["accel"][2], arrow_colors["cruise"][2] - 40)
+    # Decel = warm orange (R > G > B)
     self.assertGreater(arrow_colors["decel"][0], 230)
-    self.assertGreater(arrow_colors["decel"][1], 140)
+    self.assertGreater(arrow_colors["decel"][1], 130)
     self.assertLess(arrow_colors["decel"][2], 70)
-    # Hard Brake = red
+    # Hard Brake = deeper red than decel (lower G than decel!)
     self.assertGreater(arrow_colors["hard_brake"][0], 235)
-    self.assertLess(arrow_colors["hard_brake"][1], 80)
+    self.assertLess(arrow_colors["hard_brake"][1], arrow_colors["decel"][1] - 80)
     # Cruise OFF = blue
     self.assertGreater(arrow_colors["cruise_off"][2], 230)
     self.assertLess(arrow_colors["cruise_off"][0], 90)
 
-  def test_rainbow_ribbon_stays_pure_rainbow_and_rails_stay_clean_white(self):
-    # Engaged states keep the exact same pure rainbow ribbon hue/saturation (no red/orange wash over the ribbon)
+  def test_rainbow_ribbon_stays_pure_rainbow_and_rails_match_arrow_color(self):
+    # All states keep the exact same pure rainbow ribbon hue/saturation (no red/orange wash over the ribbon)
     dyn_c = RainbowPathDynamics()
     dyn_b = RainbowPathDynamics()
     _settle(dyn_c, RainbowTelemetry(v_ego=20.0, enabled=True, lat_active=True, long_active=True))
     _settle(dyn_b, RainbowTelemetry(v_ego=15.0, a_ego=-1.6, enabled=True, lat_active=True, long_active=True, brake_lights=True))
     dyn_b.hue_phase = dyn_c.hue_phase
     self.assertEqual(dyn_c.eval_rgb(0.35), dyn_b.eval_rgb(0.35))
-    self.assertEqual(dyn_c.rail_visual().rgb, (255, 255, 255))
-    self.assertEqual(dyn_b.rail_visual().rgb, (255, 255, 255))
+    # Edge rails match interior arrow color exactly
+    self.assertEqual(dyn_c.rail_visual().rgb, dyn_c.arrow_rgb())
+    self.assertEqual(dyn_b.rail_visual().rgb, dyn_b.arrow_rgb())
 
     # Lane change left still boosts left_boost > right_boost
     dyn_lc = RainbowPathDynamics()

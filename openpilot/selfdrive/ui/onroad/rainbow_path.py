@@ -266,35 +266,56 @@ class RainbowPathDynamics:
     return rgba_list, stops
 
   def rail_visual(self) -> RailVisual:
-    """Clean, consistent translucent white border rails (rainbow stays pure; arrows encode state!)."""
+    """Edge rails share the exact same continuous state color as the interior arrows."""
     lc_pulse = 0.55 + 0.45 * math.sin(self.pulse_t * 9.0)
     return RailVisual(
-      rgb=(255, 255, 255),
-      alpha=0.72,
-      thickness=2.4,
-      glow_alpha=0.18,
+      rgb=self.arrow_rgb(),
+      alpha=0.88,
+      thickness=2.8,
+      glow_alpha=0.28,
       left_boost=self.w_lc_left * lc_pulse,
       right_boost=self.w_lc_right * lc_pulse,
     )
 
   def arrow_rgb(self) -> tuple[int, int, int]:
-    """Interior forward ∧ arrow color: Cruise=White, Accel=Green, Decel=Orange, HardBrake=Red, CruiseOff=Blue."""
+    """Continuous state color for interior forward ∧ arrows:
+      - Cruise OFF -> Blue
+      - Cruise (0) -> Fresh Green -> Accel (+2.0) -> Deeper Vivid Pure Green
+      - Decel / Brake (0 -> -2.5) -> Smooth gradient Yellow -> Orange -> Orange-Red -> Vivid Crimson Red
+    """
     pulse_fast = 0.5 + 0.5 * math.sin(self.pulse_t * 13.0)
-    rgb = (255, 255, 255)  # Cruise: pure white
-    w_cruise_off = _clamp(self.w_manual + self.w_lat_only, 0.0, 1.0)
+    a = self.accel
+    if self.brake_signal:
+      # Braking always enters at least the orange-red zone and deepens smoothly to crimson with stronger decel
+      a = min(a, -0.95)
+    if self.signal_stop and self.w_hold > 0.3:
+      a = min(a, -1.65)
+
+    # Continuous acceleration/deceleration gradient when cruise is ON
+    if a >= 0.0:
+      # 0.0 (cruise soft green) -> +0.75 (vivid emerald) -> +1.85 (deep saturated pure green)
+      if a <= 0.75:
+        rgb = _rgb_mix((128, 248, 168), (38, 242, 114), a / 0.75)
+      else:
+        rgb = _rgb_mix((38, 242, 114), (0, 220, 58), (a - 0.75) / 1.10)
+    else:
+      # 0.0 -> -0.35 (warm gold) -> -0.90 (amber orange) -> -1.60 (vermilion) -> -2.50 (pure crimson red)
+      d = -a
+      if d <= 0.35:
+        rgb = _rgb_mix((128, 248, 168), (248, 222, 56), d / 0.35)
+      elif d <= 0.90:
+        rgb = _rgb_mix((248, 222, 56), (255, 146, 24), (d - 0.35) / 0.55)
+      elif d <= 1.60:
+        rgb = _rgb_mix((255, 146, 24), (255, 62, 38), (d - 0.90) / 0.70)
+      else:
+        rgb = _rgb_mix((255, 62, 38), (255, 14, 30), (d - 1.60) / 0.90)
+      if self.w_hard_brake > 0.2:
+        rgb = _rgb_mix(rgb, (255, 76, 82), pulse_fast * 0.22 * self.w_hard_brake)
+
+    # Cruise OFF -> crisp Blue (unless hard-braking!)
+    w_cruise_off = _clamp(self.w_manual + self.w_lat_only, 0.0, 1.0) * (1.0 - self.w_hard_brake)
     if w_cruise_off > 0.02:
-      rgb = _rgb_mix(rgb, (48, 156, 255), w_cruise_off)  # Cruise OFF -> Blue
-    if self.w_accel > 0.02:
-      a_col = (56, 255, 192) if self.gas_pressed else (34, 248, 146)
-      rgb = _rgb_mix(rgb, a_col, self.w_accel)  # Accel -> Green
-    if self.w_decel > 0.02:
-      rgb = _rgb_mix(rgb, (255, 168, 24), self.w_decel)  # Decel -> Orange
-    if self.w_hard_brake > 0.02:
-      hb_col = _rgb_mix((255, 28, 44), (255, 92, 92), pulse_fast * 0.30)
-      rgb = _rgb_mix(rgb, hb_col, self.w_hard_brake)  # Hard Brake -> Red
-    if self.w_hold > 0.02:
-      h_col = (255, 168, 24) if not self.signal_stop else (255, 48, 60)
-      rgb = _rgb_mix(rgb, h_col, self.w_hold)
+      rgb = _rgb_mix(rgb, (48, 156, 255), w_cruise_off)
     return rgb
 
   def build_chevrons(self, left_chain: np.ndarray, right_chain: np.ndarray) -> list[ChevronQuadPair]:
