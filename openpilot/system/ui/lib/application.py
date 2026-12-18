@@ -1,4 +1,8 @@
 import atexit
+try:
+  from openpilot.system.ui.lib.c3mirror_hook import mirror
+except Exception:
+  mirror = None
 import cffi
 import math
 import os
@@ -514,7 +518,7 @@ class GuiApplication:
   def _release_unused_render_texture(self):
     # Only at a frame boundary: a widget can stop recording inside texture mode.
     # Preserve targets required by scaling, burn-in visualization or CLI recording.
-    if self._render_texture is not None and not (self._record_enabled or RECORD or BURN_IN_MODE or self._scale != 1.0):
+    if self._render_texture is not None and not ((mirror is not None and mirror.rendering) or self._record_enabled or RECORD or BURN_IN_MODE or self._scale != 1.0):
       rl.unload_render_texture(self._render_texture)
       self._render_texture = None
 
@@ -806,6 +810,15 @@ class GuiApplication:
     if tick_function in self._nav_stack_ticks:
       self._nav_stack_ticks.remove(tick_function)
 
+  def pointer_position(self):
+    if mirror is not None and mirror.down:
+      p = self._last_mouse_event.pos
+      return rl.Vector2(p.x, p.y)
+    return rl.get_mouse_position()
+
+  def pointer_down(self):
+    return (mirror is not None and mirror.down) or rl.is_mouse_button_down(rl.MouseButton.MOUSE_BUTTON_LEFT)
+
   def set_should_render(self, should_render: bool):
     self._should_render = should_render
 
@@ -1007,6 +1020,8 @@ class GuiApplication:
 
         # Store all mouse events for the current frame
         self._mouse_events = self._mouse.get_events()
+        if mirror is not None:
+          mirror.tick(self, self._mouse_events)
         if len(self._mouse_events) > 0:
           self._last_mouse_event = self._mouse_events[-1]
 
@@ -1072,7 +1087,11 @@ class GuiApplication:
         if self._grid_size > 0:
           self._draw_grid()
 
+        if mirror is not None and getattr(mirror, "prompt", None):
+          mirror.draw_prompt(self, rl)
         rl.end_drawing()
+        if mirror is not None and (mirror.rendering or mirror.target):
+          mirror.capture(render_texture, rl)
 
         if (RECORD or self._record_enabled) and render_texture is not None:
           self._record_frame_idx += 1

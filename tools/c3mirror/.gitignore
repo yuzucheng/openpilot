@@ -1,0 +1,9 @@
+.gradle/
+build/
+dist/
+local.properties
+__pycache__/
+本机配对码.txt
+*.pem
+device/key
+device/backup/

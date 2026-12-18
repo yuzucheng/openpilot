@@ -1,0 +1,89 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer soft shadow glow behind C3 screen -->
+    <path
+        android:fillColor="#26000000"
+        android:pathData="M29.5,39.5 H78.5 A6.5,6.5 0 0 1 85,46 V64.5 A6.5,6.5 0 0 1 78.5,71 H29.5 A6.5,6.5 0 0 1 23,64.5 V46 A6.5,6.5 0 0 1 29.5,39.5 Z"/>
+    <!-- C3 2:1 panoramic display glass body -->
+    <path
+        android:fillColor="#071523"
+        android:pathData="M29.5,37 H78.5 A6.5,6.5 0 0 1 85,43.5 V62 A6.5,6.5 0 0 1 78.5,68.5 H29.5 A6.5,6.5 0 0 1 23,62 V43.5 A6.5,6.5 0 0 1 29.5,37 Z"/>
+    <!-- Subtle diagonal glass reflection -->
+    <path
+        android:fillColor="#14FFFFFF"
+        android:pathData="M29.5,37 H55 L41,68.5 H29.5 A6.5,6.5 0 0 1 23,62 V43.5 A6.5,6.5 0 0 1 29.5,37 Z"/>
+    <!-- Glowing autonomous driving path ribbon -->
+    <path android:pathData="M43.5,67 L51.8,45.5 L56.2,45.5 L64.5,67 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="45.5"
+                android:endX="54"
+                android:endY="67"
+                android:startColor="#3838BDF8"
+                android:centerColor="#CC4FF7C8"
+                android:endColor="#FF5AFAD0"/>
+        </aapt:attr>
+    </path>
+    <!-- Perspective lane rails -->
+    <path
+        android:strokeColor="#C8DDF8FF"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round"
+        android:pathData="M34.5,65.5 L47,46 M73.5,65.5 L61,46"/>
+    <!-- Horizon lead chevron -->
+    <path
+        android:fillColor="#6AFCE0"
+        android:pathData="M54,40.5 L57.5,44.2 L54,43 L50.5,44.2 Z"/>
+    <!-- Panoramic display gradient bezel -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="2.8"
+        android:pathData="M29.5,37 H78.5 A6.5,6.5 0 0 1 85,43.5 V62 A6.5,6.5 0 0 1 78.5,68.5 H29.5 A6.5,6.5 0 0 1 23,62 V43.5 A6.5,6.5 0 0 1 29.5,37 Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="23"
+                android:startY="37"
+                android:endX="85"
+                android:endY="68.5"
+                android:startColor="#55FAD0"
+                android:centerColor="#22D3EE"
+                android:endColor="#38BDF8"/>
+        </aapt:attr>
+    </path>
+    <!-- Minimalist floating base bar -->
+    <path
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M43,75 H65">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="43"
+                android:startY="75"
+                android:endX="65"
+                android:endY="75"
+                android:startColor="#55FAD0"
+                android:endColor="#38BDF8"/>
+        </aapt:attr>
+    </path>
+    <!-- Wireless mirror waves -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#55FAD0"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M71,31 A8,8 0 0 1 79,31"/>
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#9938BDF8"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M67.5,26.8 A13.5,13.5 0 0 1 82.5,26.8"/>
+</vector>

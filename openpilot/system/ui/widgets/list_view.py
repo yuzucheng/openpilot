@@ -231,7 +231,7 @@ class MultipleButtonAction(ItemAction):
       button_rect = rl.Rectangle(button_x, button_y, self.button_width, BUTTON_HEIGHT)
 
       # Check button state
-      mouse_pos = rl.get_mouse_position()
+      mouse_pos = gui_app.pointer_position()
       is_pressed = rl.check_collision_point_rec(mouse_pos, button_rect) and self.enabled and self.is_pressed
       is_selected = i == self.selected_button
 
