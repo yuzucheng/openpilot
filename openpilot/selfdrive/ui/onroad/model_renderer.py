@@ -4,6 +4,11 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.ui.onroad.path_geometry import project_path, sample_path
+from openpilot.selfdrive.ui.onroad.rainbow_path import (
+  DYNAMIC_RAINBOW_PATH_MODE,
+  RainbowPathDynamics,
+  extract_rainbow_telemetry,
+)
 from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
 import pyray as rl
 from openpilot.cereal import messaging, car, log
@@ -440,6 +445,8 @@ class ModelRenderer(Widget):
     self._carrot_path_draw_seq = 0.0
     self._carrot_path_draw_seq2 = -1
     self._carrot_pos_t = 0.0
+    self._carrot_rainbow_dyn = RainbowPathDynamics()
+    self._carrot_rainbow_last_ts = 0.0
 
     self._carrot_path_x = 0
     self._carrot_path_y = 0
@@ -1167,6 +1174,16 @@ class ModelRenderer(Widget):
     return project_path(sample_path(line, distances), width_apply, z_off_start, z_off_end,
                         self._car_space_transform, self._clip_region, allow_invert)
 
+  def _build_path_polygon_rainbow_carrot(self, line: np.ndarray, width_apply: float, z_off_start: float, z_off_end: float, max_dist: float) -> np.ndarray:
+    distances = []
+    dist = 2.0
+    while dist < max_dist:
+      distances.append(dist)
+      dist = dist + max(0.35, dist * 0.12)
+    distances.append(max_dist)
+    return project_path(sample_path(line, distances), width_apply, z_off_start, z_off_end,
+                        self._car_space_transform, self._clip_region, False)
+
 
   def _build_path_polygon_update_line_data_dist3_carrot(self, sm, line: np.ndarray, width_apply: float, z_off_start: float, z_off_end: float, max_dist: float, allow_invert: bool = True) -> np.ndarray:
     distances = []
@@ -1271,6 +1288,17 @@ class ModelRenderer(Widget):
 
     if self._carrot_show_path_mode == 0:
       self._path.projected_points = self._build_path_polygon_update_line_data2_carrot(model_position, self._carrot_show_path_width, 1.22, 1.22, max_idx)
+    elif self._carrot_show_path_mode == DYNAMIC_RAINBOW_PATH_MODE:
+      now_ts = float(rl.get_time())
+      dt = (now_ts - self._carrot_rainbow_last_ts) if self._carrot_rainbow_last_ts > 0.0 else (1.0 / max(1.0, float(gui_app.target_fps)))
+      self._carrot_rainbow_last_ts = now_ts
+      tel = extract_rainbow_telemetry(sm, self._acceleration_x)
+      self._carrot_rainbow_dyn.update(tel, dt)
+      rb_max_dist = float(max_distance)
+      if tel.has_lead and tel.lead_d_rel > 3.5:
+        rb_max_dist = min(rb_max_dist, max(3.5, tel.lead_d_rel - 1.2))
+      rb_width = self._carrot_show_path_width * self._carrot_rainbow_dyn.width_scale()
+      self._path.projected_points = self._build_path_polygon_rainbow_carrot(model_position, rb_width, 1.22, 1.22, rb_max_dist)
     elif self._carrot_show_path_mode < 9 or self._carrot_show_path_mode in (13, 14, 15):
       self._path.projected_points = self._build_path_polygon_update_line_data_dist_carrot(model_position, self._carrot_show_path_width, 1.22, 1.22, max_distance, False)
     else:
@@ -1461,6 +1489,88 @@ class ModelRenderer(Widget):
       self._draw_mode3_to_8_carrot(self._carrot_path_draw_seq, self._carrot_path_draw_seq2, mode, color_idx, brake_valid)
 
 
+  def _draw_rainbow_edge_rail_carrot(self, chain: np.ndarray, rgb: tuple[int, int, int], alpha: float,
+                                     thickness: float, glow_alpha: float, lc_boost: float, hold_solid_tip: bool):
+    n = len(chain)
+    if n < 2 or alpha < 0.03:
+      return
+    r, g, b = rgb
+    if lc_boost > 0.04:
+      k = min(1.0, lc_boost * 0.85)
+      r = int(round(r + (34 - r) * k))
+      g = int(round(g + (248 - g) * k))
+      b = int(round(b + (196 - b) * k))
+      thickness = thickness * (1.0 + 0.35 * lc_boost)
+      glow_alpha = min(0.75, glow_alpha + 0.24 * lc_boost)
+
+    denom = float(max(1, n - 1))
+    for i in range(n - 1):
+      u = (i + 0.5) / denom
+      fade_near = min(1.0, u / 0.10)
+      fade_far = 1.0 if hold_solid_tip else min(1.0, (1.0 - u) / 0.24)
+      seg_fade = fade_near * fade_far
+      if seg_fade < 0.04:
+        continue
+      p0 = rl.Vector2(float(chain[i][0]), float(chain[i][1]))
+      p1 = rl.Vector2(float(chain[i + 1][0]), float(chain[i + 1][1]))
+      if glow_alpha > 0.03:
+        ga = int(round(min(1.0, glow_alpha * seg_fade) * 255.0))
+        if ga > 2:
+          rl.draw_line_ex(p0, p1, thickness * 2.55, rl.Color(r, g, b, ga))
+      ca = int(round(min(1.0, alpha * seg_fade) * 255.0))
+      if ca > 2:
+        rl.draw_line_ex(p0, p1, thickness, rl.Color(r, g, b, ca))
+
+  def _draw_dynamic_rainbow_path_carrot(self, sm):
+    pts = self._path.projected_points
+    if pts.size == 0 or len(pts) < 6:
+      return
+
+    m = len(pts) // 2
+    left_chain = pts[:m]
+    right_chain = pts[m:][::-1]
+    dyn = self._carrot_rainbow_dyn
+
+    # 1) Seamless full-curve GPU fragment-shader rainbow ribbon (spans exact projected Y bounds!)
+    rect_y = float(self._rect.y)
+    rect_h = max(1.0, float(self._rect.height))
+    y_near = float(max(left_chain[0, 1], right_chain[0, 1]))
+    y_far = float(min(left_chain[-1, 1], right_chain[-1, 1]))
+    ny_near = max(0.0, min(1.0, 1.0 - (y_near - rect_y) / rect_h))
+    ny_far = max(0.0, min(1.0, 1.0 - (y_far - rect_y) / rect_h))
+    if ny_far - ny_near < 0.01:
+      ny_near, ny_far = 0.0, 1.0
+
+    rgba_stops, stop_pos = dyn.build_ribbon_gradient_stops()
+    grad = Gradient(
+      start=(0.0, ny_far),   # OpenGL top of path -> t = 1.0
+      end=(0.0, ny_near),    # OpenGL bottom of path (hood) -> t = 0.0
+      colors=[rl.Color(r, g, b, a) for (r, g, b, a) in rgba_stops],
+      stops=stop_pos,
+    )
+    draw_polygon(self._rect, pts, gradient=grad)
+
+    # 2) State-aware dual neon edge rails (white cruise / red brake / green accel / amber decel / cyan LC boost)
+    rail = dyn.rail_visual()
+    hold_tip = dyn.w_hold > 0.5 or dyn.signal_stop
+    self._draw_rainbow_edge_rail_carrot(left_chain, rail.rgb, rail.alpha, rail.thickness, rail.glow_alpha, rail.left_boost, hold_tip)
+    self._draw_rainbow_edge_rail_carrot(right_chain, rail.rgb, rail.alpha, rail.thickness, rail.glow_alpha, rail.right_boost, hold_tip)
+
+    # 3) 3D perspective C3 energy chevrons (∧ forward for cruise/accel, ∨ reverse for decel/brake/hard_brake)
+    for ch in dyn.build_chevrons(left_chain, right_chain):
+      fill_col = rl.Color(*ch.fill_rgba)
+      draw_polygon_solid(ch.left_quad, fill_col)
+      draw_polygon_solid(ch.right_quad, fill_col)
+      if ch.stroke_rgba[3] > 2:
+        self._draw_polygon_outline_carrot(ch.outline, rl.Color(*ch.stroke_rgba), ch.stroke_width)
+
+    # 4) 3D luminous terminal stop-bar during hold / red-light stop / close-lead braking
+    stop_bar = dyn.build_stop_bar(left_chain, right_chain)
+    if stop_bar is not None:
+      draw_polygon_solid(stop_bar.halo_quad, rl.Color(*stop_bar.halo_rgba))
+      draw_polygon_solid(stop_bar.core_quad, rl.Color(*stop_bar.core_rgba))
+      self._draw_polygon_outline_carrot(stop_bar.core_quad, rl.Color(*stop_bar.outline_rgba), 1.8)
+
   def _draw_path_carrot(self, sm):
     self._refresh_carrot_params(rl.get_time())
     if not self._render_diagnostics.call('path_geometry', self._make_path_data_carrot, sm):
@@ -1495,7 +1605,9 @@ class ModelRenderer(Widget):
 
     show_path_mode = self._carrot_show_path_mode
 
-    if show_path_mode == 0:
+    if show_path_mode == DYNAMIC_RAINBOW_PATH_MODE:
+      self._draw_dynamic_rainbow_path_carrot(sm)
+    elif show_path_mode == 0:
       draw_polygon_solid(self._path.projected_points, self._carrot_colors[show_path_color % 10])
       if show_path_color >= 10 or brake_valid:
         self._draw_polygon_outline_carrot(

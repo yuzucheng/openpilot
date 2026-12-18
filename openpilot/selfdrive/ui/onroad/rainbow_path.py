@@ -1,0 +1,521 @@
+"""Dynamic multi-state Rainbow Road engine for C3 CarrotPilot UI.
+
+Renders a seamless GPU-gradient rainbow path whose color palette, edge rails,
+3D perspective chevrons (forward ∧ vs reverse ∨), flow speed/direction, width,
+and terminal stop-bar react smoothly to live openpilot longitudinal & lateral
+driving states:
+  - hard_brake : urgent pulsing scarlet ribbon + thick neon red rails + fast reverse ∨ chevrons
+  - brake      : vermilion-crimson tinted rainbow + crisp C3 red rails + reverse ∨ chevrons
+  - decel      : amber-orange converging ribbon + amber rails + gentle reverse ∨ chevrons
+  - accel      : high-saturation surging rainbow + emerald-cyan rails (cyan-gold on gasPressed) + fast ∧ chevrons
+  - cruise     : classic 7-color continuous C3 rainbow + crisp white rails + speed-matched ∧ chevrons (+ far decel lookahead)
+  - hold       : calm breathing stop/hold ribbon + breathing red/amber rails + 3D terminal stop bar
+  - lat_only   : cool ice-blue to sky-cyan ribbon (MADS / steering-only) + ice-blue rails (red on brake)
+  - manual     : minimal translucent silver-white ghost path (soft red rails on brake, soft mint on gas)
+"""
+
+from __future__ import annotations
+
+import colorsys
+import math
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+try:
+  import numpy as np
+except ImportError:  # pragma: no cover - bare host python fallback
+  np = None  # type: ignore[assignment]
+
+
+def _as_pts(pts: Sequence[Sequence[float]]) -> Any:
+  if np is not None:
+    return np.array(pts, dtype=np.float32)
+  return [(float(p[0]), float(p[1])) for p in pts]
+
+# Path modes reserved for the C3 Dynamic Rainbow Road.
+DYNAMIC_RAINBOW_PATH_MODE = 16
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+  return lo if v < lo else (hi if v > hi else v)
+
+
+def _lerp(a: float, b: float, t: float) -> float:
+  return a + (b - a) * t
+
+
+def _smoothstep(x: float) -> float:
+  c = _clamp(x, 0.0, 1.0)
+  return c * c * (3.0 - 2.0 * c)
+
+
+def _rgb_mix(a: tuple[int, int, int], b: tuple[int, int, int], k: float) -> tuple[int, int, int]:
+  kk = _clamp(k, 0.0, 1.0)
+  return (
+    int(round(a[0] + (b[0] - a[0]) * kk)),
+    int(round(a[1] + (b[1] - a[1]) * kk)),
+    int(round(a[2] + (b[2] - a[2]) * kk)),
+  )
+
+
+def _hsl_to_rgb(hue_deg: float, sat: float, lit: float) -> tuple[int, int, int]:
+  h = (hue_deg % 360.0) / 360.0
+  # Python colorsys uses HLS (hue, lightness, saturation)
+  r, g, b = colorsys.hls_to_rgb(h, _clamp(lit, 0.0, 1.0), _clamp(sat, 0.0, 1.0))
+  return int(round(r * 255.0)), int(round(g * 255.0)), int(round(b * 255.0))
+
+
+@dataclass(frozen=True)
+class RainbowTelemetry:
+  v_ego: float = 0.0
+  a_ego: float = 0.0
+  plan_accel: float = 0.0
+  far_plan_accel: float = 0.0
+  enabled: bool = False
+  lat_active: bool = False
+  long_active: bool = False
+  brake_lights: bool = False
+  brake_pressed: bool = False
+  gas_pressed: bool = False
+  brake_hold: bool = False
+  soft_hold: bool = False
+  allow_throttle: bool = True
+  x_state: int = 0
+  has_lead: bool = False
+  lead_d_rel: float = 999.0
+  lane_change_dir: str = "none"   # "none" | "left" | "right"
+  lane_change_active: bool = False
+  active_lane_line: bool = False
+
+
+@dataclass(frozen=True)
+class RailVisual:
+  rgb: tuple[int, int, int]
+  alpha: float
+  thickness: float
+  glow_alpha: float
+  left_boost: float
+  right_boost: float
+
+
+@dataclass(frozen=True)
+class ChevronQuadPair:
+  left_quad: np.ndarray   # (4, 2) float32
+  right_quad: np.ndarray  # (4, 2) float32
+  outline: np.ndarray     # (6, 2) float32
+  fill_rgba: tuple[int, int, int, int]
+  stroke_rgba: tuple[int, int, int, int]
+  stroke_width: float
+
+
+@dataclass(frozen=True)
+class StopBarVisual:
+  halo_quad: np.ndarray   # (4, 2) float32
+  core_quad: np.ndarray   # (4, 2) float32
+  halo_rgba: tuple[int, int, int, int]
+  core_rgba: tuple[int, int, int, int]
+  outline_rgba: tuple[int, int, int, int]
+
+
+class RainbowPathDynamics:
+  """Stateful smooth dynamics tracker for C3 Dynamic Rainbow Road."""
+
+  def __init__(self) -> None:
+    self.mode: str = "cruise"
+    self.accel: float = 0.0
+    self.far_accel: float = 0.0
+    self.hue_phase: float = 0.0
+    self.chev_phase: float = 0.0
+    self.flow_dir: float = 1.0
+    self.pulse_t: float = 0.0
+
+    # Continuous blend weights in [0, 1] for flicker-free transitions
+    self.w_hard_brake: float = 0.0
+    self.w_brake: float = 0.0
+    self.w_decel: float = 0.0
+    self.w_accel: float = 0.0
+    self.w_hold: float = 0.0
+    self.w_lat_only: float = 0.0
+    self.w_manual: float = 0.0
+    self.w_lc_left: float = 0.0
+    self.w_lc_right: float = 0.0
+
+    # Last telemetry flags needed by visual evaluators
+    self.gas_pressed: bool = False
+    self.brake_signal: bool = False
+    self.soft_hold: bool = False
+    self.brake_hold: bool = False
+    self.signal_stop: bool = False
+    self.has_close_lead: bool = False
+
+  def update(self, tel: RainbowTelemetry, dt: float) -> str:
+    dt = _clamp(float(dt), 0.005, 0.15)
+    self.pulse_t += dt
+
+    eff_accel = tel.a_ego * 0.65 + tel.plan_accel * 0.35
+    k_a = 1.0 - math.exp(-8.5 * dt)
+    self.accel = _lerp(self.accel, eff_accel, k_a)
+    self.far_accel = _lerp(self.far_accel, tel.far_plan_accel, 1.0 - math.exp(-6.0 * dt))
+
+    engaged = bool(tel.enabled or tel.lat_active or tel.long_active)
+    long_on = bool(tel.long_active or (tel.enabled and not (tel.lat_active and not tel.long_active)))
+    lat_only = bool(tel.lat_active and not long_on)
+    brake_on = bool(tel.brake_lights or tel.brake_pressed)
+    signal_stop = tel.x_state in (3, 5)
+    signal_slowing = tel.x_state in (3, 5, 6)
+    hold_on = bool(
+      tel.brake_hold
+      or tel.soft_hold
+      or (long_on and tel.v_ego < 0.65 and (brake_on or signal_stop))
+    )
+
+    self.gas_pressed = bool(tel.gas_pressed)
+    self.brake_signal = brake_on
+    self.soft_hold = bool(tel.soft_hold)
+    self.brake_hold = bool(tel.brake_hold)
+    self.signal_stop = bool(signal_stop and tel.v_ego < 1.2)
+    self.has_close_lead = bool(tel.has_lead and 0.5 < tel.lead_d_rel < 32.0)
+
+    prev = self.mode
+    brake_accel = min(tel.a_ego, self.accel)
+    if (
+      brake_accel < -1.80
+      or (brake_on and brake_accel < -1.50)
+      or (prev == "hard_brake" and (brake_accel < -1.30 or (brake_on and brake_accel < -1.15)))
+    ):
+      next_mode = "hard_brake"
+    elif not long_on:
+      next_mode = "lat_only" if lat_only else "manual"
+    elif hold_on and tel.v_ego < 0.8:
+      next_mode = "hold"
+    elif (
+      brake_on
+      or self.accel < -0.35
+      or tel.plan_accel < -0.45
+      or (not tel.allow_throttle)
+      or signal_slowing
+      or (prev in ("decel", "brake") and self.accel < -0.20)
+    ):
+      next_mode = "decel"
+    elif (
+      tel.gas_pressed
+      or self.accel > 0.35
+      or tel.plan_accel > 0.45
+      or (prev == "accel" and self.accel > 0.20)
+    ):
+      next_mode = "accel"
+    else:
+      next_mode = "cruise"
+
+    self.mode = next_mode
+
+    k_w = 1.0 - math.exp(-10.0 * dt)
+    self.w_hard_brake = _lerp(self.w_hard_brake, 1.0 if next_mode == "hard_brake" else 0.0, k_w)
+    self.w_brake = _lerp(self.w_brake, 1.0 if next_mode == "hard_brake" else 0.0, k_w)
+    self.w_decel = _lerp(self.w_decel, 1.0 if next_mode == "decel" else 0.0, k_w)
+    self.w_accel = _lerp(self.w_accel, 1.0 if next_mode == "accel" else 0.0, k_w)
+    self.w_hold = _lerp(self.w_hold, 1.0 if next_mode == "hold" else 0.0, k_w)
+    self.w_lat_only = _lerp(self.w_lat_only, 1.0 if next_mode == "lat_only" else 0.0, k_w)
+    self.w_manual = _lerp(self.w_manual, 1.0 if next_mode == "manual" else 0.0, k_w)
+
+    lc_l = 1.0 if (tel.lane_change_active and tel.lane_change_dir == "left") else 0.0
+    lc_r = 1.0 if (tel.lane_change_active and tel.lane_change_dir == "right") else 0.0
+    self.w_lc_left = _lerp(self.w_lc_left, lc_l, k_w)
+    self.w_lc_right = _lerp(self.w_lc_right, lc_r, k_w)
+
+    # Strictly speed-proportional forward flow: faster speed -> faster arrows, 0 speed -> complete stop!
+    v_kph = max(0.0, tel.v_ego * 3.6)
+    target_speed = 0.0 if (v_kph < 0.8 or next_mode == "hold") else _clamp(v_kph / 45.0, 0.04, 3.0)
+    self.flow_dir = _lerp(self.flow_dir, target_speed, 1.0 - math.exp(-9.0 * dt))
+    if v_kph < 0.5 and self.flow_dir < 0.02:
+      self.flow_dir = 0.0
+
+    self.hue_phase = (self.hue_phase + dt * (56.0 * self.flow_dir)) % 360.0
+    self.chev_phase += dt * (4.6 * self.flow_dir)
+    return next_mode
+
+  def width_scale(self) -> float:
+    return 1.0
+
+  def eval_rgb(self, u: float) -> tuple[int, int, int]:
+    """Pure 7-color continuous rainbow across ALL states (never tinted by cruise/brake/accel)."""
+    hue = (self.hue_phase + u * 315.0) % 360.0
+    return _hsl_to_rgb(hue, 0.88, 0.52)
+
+  def build_ribbon_gradient_stops(self) -> tuple[list[tuple[int, int, int, int]], list[float]]:
+    """Build smooth RGBA stops along u in [0=near hood, 1=far tip] for pure rainbow GPU shader."""
+    base_alpha = 0.62
+    if self.w_hold > 0.5:
+      profile = (
+        (0.00, 0.00), (0.10, 0.78), (0.28, 0.94), (0.50, 0.88),
+        (0.72, 0.76), (0.90, 0.62), (1.00, 0.44),
+      )
+    else:
+      profile = (
+        (0.00, 0.00), (0.09, 0.84), (0.22, 1.00), (0.38, 0.94),
+        (0.54, 0.82), (0.70, 0.62), (0.86, 0.34), (1.00, 0.00),
+      )
+
+    rgba_list: list[tuple[int, int, int, int]] = []
+    stops: list[float] = []
+    for u, a_mul in profile:
+      r, g, b = self.eval_rgb(u)
+      a = int(round(_clamp(base_alpha * a_mul, 0.0, 1.0) * 255.0))
+      rgba_list.append((r, g, b, a))
+      stops.append(u)
+    return rgba_list, stops
+
+  def rail_visual(self) -> RailVisual:
+    """Clean, consistent translucent white border rails (rainbow stays pure; arrows encode state!)."""
+    lc_pulse = 0.55 + 0.45 * math.sin(self.pulse_t * 9.0)
+    return RailVisual(
+      rgb=(255, 255, 255),
+      alpha=0.72,
+      thickness=2.4,
+      glow_alpha=0.18,
+      left_boost=self.w_lc_left * lc_pulse,
+      right_boost=self.w_lc_right * lc_pulse,
+    )
+
+  def arrow_rgb(self) -> tuple[int, int, int]:
+    """Interior forward ∧ arrow color: Cruise=White, Accel=Green, Decel=Orange, HardBrake=Red, CruiseOff=Blue."""
+    pulse_fast = 0.5 + 0.5 * math.sin(self.pulse_t * 13.0)
+    rgb = (255, 255, 255)  # Cruise: pure white
+    w_cruise_off = _clamp(self.w_manual + self.w_lat_only, 0.0, 1.0)
+    if w_cruise_off > 0.02:
+      rgb = _rgb_mix(rgb, (48, 156, 255), w_cruise_off)  # Cruise OFF -> Blue
+    if self.w_accel > 0.02:
+      a_col = (56, 255, 192) if self.gas_pressed else (34, 248, 146)
+      rgb = _rgb_mix(rgb, a_col, self.w_accel)  # Accel -> Green
+    if self.w_decel > 0.02:
+      rgb = _rgb_mix(rgb, (255, 168, 24), self.w_decel)  # Decel -> Orange
+    if self.w_hard_brake > 0.02:
+      hb_col = _rgb_mix((255, 28, 44), (255, 92, 92), pulse_fast * 0.30)
+      rgb = _rgb_mix(rgb, hb_col, self.w_hard_brake)  # Hard Brake -> Red
+    if self.w_hold > 0.02:
+      h_col = (255, 168, 24) if not self.signal_stop else (255, 48, 60)
+      rgb = _rgb_mix(rgb, h_col, self.w_hold)
+    return rgb
+
+  def build_chevrons(self, left_chain: np.ndarray, right_chain: np.ndarray) -> list[ChevronQuadPair]:
+    """Generate 3D perspective-accurate forward-pointing ∧ arrows whose COLOR indicates driving state."""
+    m = min(len(left_chain), len(right_chain))
+    if m < 5:
+      return []
+
+    step = 2.95
+    phase = self.chev_phase % step
+    pulse_fast = 0.5 + 0.5 * math.sin(self.pulse_t * 13.0)
+    ar, ag, ab = self.arrow_rgb()
+    is_colored = (self.w_accel + self.w_decel + self.w_hard_brake + self.w_hold + self.w_lat_only + self.w_manual) > 0.25
+
+    def sample_pt(f: float, frac: float) -> tuple[float, float]:
+      fc = _clamp(f, 0.0, float(m - 1))
+      i0 = int(fc)
+      i1 = min(m - 1, i0 + 1)
+      k = fc - i0
+      lx = float(left_chain[i0][0]) + (float(left_chain[i1][0]) - float(left_chain[i0][0])) * k
+      ly = float(left_chain[i0][1]) + (float(left_chain[i1][1]) - float(left_chain[i0][1])) * k
+      rx = float(right_chain[i0][0]) + (float(right_chain[i1][0]) - float(right_chain[i0][0])) * k
+      ry = float(right_chain[i0][1]) + (float(right_chain[i1][1]) - float(right_chain[i0][1])) * k
+      return (lx + (rx - lx) * frac, ly + (ry - ly) * frac)
+
+    chevrons: list[ChevronQuadPair] = []
+    span_idx = float(m - 1)
+    # Always point forward (+1.0), never flip backward!
+    apex_delta = 1.42
+    thick_delta = 0.48
+
+    f = phase + 0.6
+    while f < span_idx - 1.2 and len(chevrons) < 12:
+      f_base = f
+      f_tip = f + apex_delta
+      f_base_in = f_base - thick_delta
+      f_tip_in = f_tip - thick_delta
+      f += step
+
+      if f_base_in < 0.35 or f_tip > span_idx - 0.45:
+        continue
+
+      fade_near = _clamp((f_base_in - 0.35) / 1.8, 0.0, 1.0)
+      fade_far = _clamp((span_idx - 0.45 - f_tip) / max(2.2, span_idx * 0.24), 0.0, 1.0)
+      fade = fade_near * fade_far
+      if fade < 0.06:
+        continue
+
+      p0 = sample_pt(f_base, 0.14)
+      p1 = sample_pt(f_tip, 0.50)
+      p2 = sample_pt(f_base, 0.86)
+      p3 = sample_pt(f_base_in, 0.79)
+      p4 = sample_pt(f_tip_in, 0.50)
+      p5 = sample_pt(f_base_in, 0.21)
+
+      if abs(p2[0] - p0[0]) < 14.0:
+        continue
+
+      left_quad = _as_pts([p0, p1, p4, p5])
+      right_quad = _as_pts([p4, p1, p2, p3])
+      outline = _as_pts([p0, p1, p2, p3, p4, p5])
+
+      # High-contrast fill + crisp subtle dark/white rim so colored arrows pop over any rainbow hue!
+      fill_a = _lerp(0.84, 0.96, max(self.w_brake, self.w_accel, self.w_decel))
+      if self.w_hard_brake > 0.3:
+        fill_a = _clamp(0.84 + 0.16 * pulse_fast, 0.0, 1.0)
+      fa = int(round(_clamp(fill_a * fade, 0.0, 1.0) * 255.0))
+      if is_colored:
+        # Subtle dark contrast rim keeps red/green/amber arrows razor-sharp even over matching rainbow bands
+        sa = int(round(_clamp(0.68 * fade, 0.0, 1.0) * 255.0))
+        stroke_rgba = (14, 20, 32, sa)
+        sw = 2.2 if self.w_hard_brake > 0.4 else 1.8
+      else:
+        sa = int(round(_clamp(0.45 * fade, 0.0, 1.0) * 255.0))
+        stroke_rgba = (18, 26, 40, sa)
+        sw = 1.4
+
+      chevrons.append(ChevronQuadPair(
+        left_quad=left_quad,
+        right_quad=right_quad,
+        outline=outline,
+        fill_rgba=(ar, ag, ab, fa),
+        stroke_rgba=stroke_rgba,
+        stroke_width=sw,
+      ))
+
+    return chevrons
+
+  def build_stop_bar(self, left_chain: np.ndarray, right_chain: np.ndarray) -> StopBarVisual | None:
+    """Build a 3D glowing terminal stop-bar at the far tip when holding or braking behind a close lead."""
+    show_alpha = max(
+      self.w_hold,
+      0.92 if self.signal_stop else 0.0,
+      self.w_brake * 0.85 if self.has_close_lead else 0.0,
+    )
+    if show_alpha < 0.22 or len(left_chain) < 3 or len(right_chain) < 3:
+      return None
+
+    lx_t, ly_t = float(left_chain[-1][0]), float(left_chain[-1][1])
+    rx_t, ry_t = float(right_chain[-1][0]), float(right_chain[-1][1])
+    width_px = math.hypot(rx_t - lx_t, ry_t - ly_t)
+    if width_px < 18.0:
+      return None
+
+    # Tangent back along path for bar depth
+    lx_p, ly_p = float(left_chain[-2][0]), float(left_chain[-2][1])
+    rx_p, ry_p = float(right_chain[-2][0]), float(right_chain[-2][1])
+    bx = 0.5 * (lx_p + rx_p) - 0.5 * (lx_t + rx_t)
+    by = 0.5 * (ly_p + ry_p) - 0.5 * (ly_t + ry_t)
+    back_len = math.hypot(bx, by)
+    ux, uy = (0.0, 1.0) if back_len < 1e-3 else (bx / back_len, by / back_len)
+
+    bar_h = _clamp(width_px * 0.055, 5.0, 18.0)
+    halo_h = bar_h * 2.4
+    sx, sy = rx_t - lx_t, ry_t - ly_t
+    le_x, le_y = lx_t - sx * 0.05, ly_t - sy * 0.05
+    re_x, re_y = rx_t + sx * 0.05, ry_t + sy * 0.05
+    lh_x, lh_y = lx_t - sx * 0.12, ly_t - sy * 0.12
+    rh_x, rh_y = rx_t + sx * 0.12, ry_t + sy * 0.12
+
+    core_quad = _as_pts([
+      (le_x - ux * (bar_h * 0.45), le_y - uy * (bar_h * 0.45)),
+      (re_x - ux * (bar_h * 0.45), re_y - uy * (bar_h * 0.45)),
+      (re_x + ux * (bar_h * 0.55), re_y + uy * (bar_h * 0.55)),
+      (le_x + ux * (bar_h * 0.55), le_y + uy * (bar_h * 0.55)),
+    ])
+    halo_quad = _as_pts([
+      (lh_x - ux * (halo_h * 0.5), lh_y - uy * (halo_h * 0.5)),
+      (rh_x - ux * (halo_h * 0.5), rh_y - uy * (halo_h * 0.5)),
+      (rh_x + ux * (halo_h * 0.5), rh_y + uy * (halo_h * 0.5)),
+      (lh_x + ux * (halo_h * 0.5), lh_y + uy * (halo_h * 0.5)),
+    ])
+
+    pulse = 0.5 + 0.5 * math.sin(self.pulse_t * (12.0 if self.w_hard_brake > 0.3 else 4.2))
+    is_red = self.signal_stop or self.w_brake > 0.25 or self.brake_signal or self.brake_hold
+    r, g, b = (255, 52, 66) if is_red else (255, 196, 58)
+    halo_a = int(round(_clamp((0.22 + 0.16 * pulse) * show_alpha, 0.0, 1.0) * 255.0))
+    core_a = int(round(_clamp((0.80 + 0.18 * pulse) * show_alpha, 0.0, 1.0) * 255.0))
+    out_a = int(round(_clamp(0.75 * show_alpha, 0.0, 1.0) * 255.0))
+
+    return StopBarVisual(
+      halo_quad=halo_quad,
+      core_quad=core_quad,
+      halo_rgba=(r, g, b, halo_a),
+      core_rgba=(r, g, b, core_a),
+      outline_rgba=(255, 255, 255, out_a),
+    )
+
+
+def extract_rainbow_telemetry(sm, acceleration_x: Sequence[float] | np.ndarray | None = None) -> RainbowTelemetry:
+  """Extract live C3 telemetry from SubMaster safely (tolerant of partial/mocked messages)."""
+  car_state = sm['carState'] if sm.valid.get('carState', False) else None
+  selfdrive = sm['selfdriveState'] if sm.valid.get('selfdriveState', False) else None
+  lp = sm['longitudinalPlan'] if sm.valid.get('longitudinalPlan', False) else None
+  car_ctrl = sm['carControl'] if ('carControl' in sm and sm.valid.get('carControl', False)) else None
+  radar = sm['radarState'] if ('radarState' in sm and sm.valid.get('radarState', False)) else None
+  model = sm['modelV2'] if ('modelV2' in sm and sm.valid.get('modelV2', False)) else None
+  controls = sm['controlsState'] if ('controlsState' in sm and sm.valid.get('controlsState', False)) else None
+
+  v_ego = float(getattr(car_state, 'vEgo', 0.0) or 0.0)
+  a_ego = float(getattr(car_state, 'aEgo', 0.0) or 0.0)
+  enabled = bool(getattr(selfdrive, 'enabled', False))
+
+  lat_active = getattr(car_ctrl, 'latActive', None)
+  long_active = getattr(car_ctrl, 'longActive', None)
+  if lat_active is None:
+    lat_active = enabled
+  if long_active is None:
+    long_active = enabled
+
+  accels = getattr(lp, 'accels', None) if lp is not None else None
+  if accels is not None and len(accels) > 0:
+    plan_accel = float(accels[0])
+    far_slice = [float(x) for x in accels[2:]] if len(accels) > 2 else [plan_accel]
+    far_plan_accel = min(far_slice)
+  elif acceleration_x is not None and len(acceleration_x) > 0:
+    plan_accel = float(acceleration_x[0])
+    far_slice = [float(x) for x in acceleration_x[2:]] if len(acceleration_x) > 2 else [plan_accel]
+    far_plan_accel = min(far_slice)
+  else:
+    plan_accel = a_ego
+    far_plan_accel = a_ego
+
+  lead_one = getattr(radar, 'leadOne', None) if radar is not None else None
+  has_lead = bool(getattr(lead_one, 'status', False)) if lead_one is not None else False
+  lead_d_rel = float(getattr(lead_one, 'dRel', 999.0)) if has_lead else 999.0
+
+  meta = getattr(model, 'meta', None) if model is not None else None
+  lc_state = getattr(meta, 'laneChangeState', None) if meta is not None else None
+  lc_dir_raw = str(getattr(meta, 'laneChangeDirection', 'none') or 'none').lower()
+  lc_state_str = str(lc_state or 'off').lower()
+  lc_active = ('off' not in lc_state_str) and lc_state not in (None, 0)
+  if 'left' in lc_dir_raw:
+    lc_dir = 'left'
+  elif 'right' in lc_dir_raw:
+    lc_dir = 'right'
+  elif lc_active and bool(getattr(car_state, 'leftBlinker', False)):
+    lc_dir = 'left'
+  elif lc_active and bool(getattr(car_state, 'rightBlinker', False)):
+    lc_dir = 'right'
+  else:
+    lc_dir = 'none'
+
+  return RainbowTelemetry(
+    v_ego=v_ego,
+    a_ego=a_ego,
+    plan_accel=plan_accel,
+    far_plan_accel=far_plan_accel,
+    enabled=enabled,
+    lat_active=bool(lat_active),
+    long_active=bool(long_active),
+    brake_lights=bool(getattr(car_state, 'brakeLights', False)),
+    brake_pressed=bool(getattr(car_state, 'brakePressed', False)),
+    gas_pressed=bool(getattr(car_state, 'gasPressed', False)),
+    brake_hold=bool(getattr(car_state, 'brakeHoldActive', False)),
+    soft_hold=int(getattr(car_state, 'softHoldActive', 0) or 0) > 0,
+    allow_throttle=bool(getattr(lp, 'allowThrottle', True)) if lp is not None else True,
+    x_state=int(getattr(lp, 'xState', 0) or 0) if lp is not None else 0,
+    has_lead=has_lead,
+    lead_d_rel=lead_d_rel,
+    lane_change_dir=lc_dir,
+    lane_change_active=lc_active,
+    active_lane_line=bool(getattr(controls, 'activeLaneLine', False)) if controls is not None else False,
+  )

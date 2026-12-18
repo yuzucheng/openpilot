@@ -183,10 +183,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowRadarInfo", {PERSISTENT, INT, "1"}},
     {"ShowDeviceState", {PERSISTENT, INT, "1"}},
     {"ShowTpms", {PERSISTENT, INT, "1"}},
-    {"ShowPathMode", {PERSISTENT, INT, "9"}},
+    {"ShowPathMode", {PERSISTENT, INT, "16"}},
     {"ShowPathColor", {PERSISTENT, INT, "13"}},
     {"ShowPathColorCruiseOff", {PERSISTENT, INT, "19"}},
-    {"ShowPathModeLane", {PERSISTENT, INT, "14"}},
+    {"ShowPathModeLane", {PERSISTENT, INT, "16"}},
     {"ShowPathColorLane", {PERSISTENT, INT, "13"}},
     {"ShowPlotMode", {PERSISTENT, INT, "0"}},
     {"TimezoneName", {PERSISTENT, STRING, ""}},                // 로컬 타임존 IANA 이름 (예: "Asia/Seoul"), 앱/WiFi/GPS로 해석되면 기록
