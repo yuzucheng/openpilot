@@ -15,10 +15,28 @@ from openpilot.selfdrive.ui.onroad.rainbow_path import (
 )
 
 
-class FakeSubMaster(dict):
+class FakeCapnpList:
+  """Mimics capnp._DynamicListReader (supports len() & int index, rejects slices)."""
+  def __init__(self, items):
+    self._items = list(items)
+
+  def __len__(self):
+    return len(self._items)
+
+  def __getitem__(self, idx):
+    if not isinstance(idx, int):
+      raise TypeError("an integer is required")
+    return self._items[idx]
+
+
+class FakeSubMaster:
+  """Mimics cereal.messaging.SubMaster (implements __getitem__ & .valid, NOT __contains__)."""
   def __init__(self, **messages):
-    super().__init__(messages)
+    self.data = dict(messages)
     self.valid = dict.fromkeys(messages, True)
+
+  def __getitem__(self, s):
+    return self.data[s]
 
 
 def _sample_perspective_chains(n: int = 32):
@@ -173,7 +191,7 @@ class TestRainbowPath(unittest.TestCase):
       carState=SimpleNamespace(vEgo=20.0, aEgo=-1.2, brakeLights=True, brakePressed=False, gasPressed=False,
                                brakeHoldActive=False, softHoldActive=0, leftBlinker=True, rightBlinker=False),
       selfdriveState=SimpleNamespace(enabled=True),
-      longitudinalPlan=SimpleNamespace(accels=[-1.1, -1.2, -1.6, -1.8], allowThrottle=False, xState=0),
+      longitudinalPlan=SimpleNamespace(accels=FakeCapnpList([-1.1, -1.2, -1.6, -1.8]), allowThrottle=False, xState=SimpleNamespace(raw=3)),
       carControl=SimpleNamespace(latActive=True, longActive=True),
       radarState=SimpleNamespace(leadOne=SimpleNamespace(status=True, dRel=18.5)),
       modelV2=SimpleNamespace(meta=SimpleNamespace(laneChangeState="laneChangeStarting", laneChangeDirection="left")),

@@ -143,6 +143,22 @@ class AugmentedRoadView(CameraView):
     ds_ms = (time.monotonic() - _t) * 1000.0
 
     # Custom UI extension point - add custom overlays here
+    if __import__("os").environ.get("OPENPILOT_PREFIX") == "opsim" and __import__("os").environ.get("SIMULATION") == "1":
+      try:
+        import sys as _sys
+        if "/tmp/yk-opsim" not in _sys.path:
+          _sys.path.insert(0, "/tmp/yk-opsim")
+        import sim_hud as _sim_hud
+        _sim_hud.draw(self._content_rect)
+      except Exception:
+        try:
+          import os as _os, traceback as _tb
+          _ep = "/tmp/yk-opsim/hud.err"
+          if not _os.path.exists(_ep) or _os.path.getsize(_ep) < 8192:
+            with open(_ep, "a") as _f:
+              _f.write(_tb.format_exc() + "\n")
+        except Exception:
+          pass
     # Use self._content_rect for positioning within camera bounds
 
     # End clipping region

@@ -1176,7 +1176,7 @@ class ModelRenderer(Widget):
 
   def _build_path_polygon_rainbow_carrot(self, line: np.ndarray, width_apply: float, z_off_start: float, z_off_end: float, max_dist: float) -> np.ndarray:
     distances = []
-    dist = 2.0
+    dist = 0.0
     while dist < max_dist:
       distances.append(dist)
       dist = dist + max(0.35, dist * 0.12)
@@ -1506,9 +1506,8 @@ class ModelRenderer(Widget):
     denom = float(max(1, n - 1))
     for i in range(n - 1):
       u = (i + 0.5) / denom
-      fade_near = min(1.0, u / 0.10)
       fade_far = 1.0 if hold_solid_tip else min(1.0, (1.0 - u) / 0.24)
-      seg_fade = fade_near * fade_far
+      seg_fade = fade_far
       if seg_fade < 0.04:
         continue
       p0 = rl.Vector2(float(chain[i][0]), float(chain[i][1]))

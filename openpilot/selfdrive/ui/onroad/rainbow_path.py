@@ -223,46 +223,54 @@ class RainbowPathDynamics:
     self.w_lc_left = _lerp(self.w_lc_left, lc_l, k_w)
     self.w_lc_right = _lerp(self.w_lc_right, lc_r, k_w)
 
-    # Strictly speed-proportional forward flow: faster speed -> faster arrows, 0 speed -> complete stop!
+    # Progressive (super-linear) speed-driven forward flow: gentle when slow, increasingly fast at highway speed, 0 when stopped
     v_kph = max(0.0, tel.v_ego * 3.6)
-    target_speed = 0.0 if (v_kph < 0.8 or next_mode == "hold") else _clamp(v_kph / 45.0, 0.04, 3.0)
+    if v_kph < 0.8 or next_mode == "hold":
+      target_speed = 0.0
+    else:
+      vn = v_kph / 60.0
+      target_speed = _clamp(0.16 * vn + 0.84 * (vn ** 1.65), 0.03, 4.2)
     self.flow_dir = _lerp(self.flow_dir, target_speed, 1.0 - math.exp(-9.0 * dt))
     if v_kph < 0.5 and self.flow_dir < 0.02:
       self.flow_dir = 0.0
 
-    self.hue_phase = (self.hue_phase + dt * (56.0 * self.flow_dir)) % 360.0
-    self.chev_phase += dt * (4.6 * self.flow_dir)
+    self.hue_phase = (self.hue_phase + dt * (90.0 * self.flow_dir)) % 360.0
+    self.chev_phase += dt * (5.2 * self.flow_dir)
     return next_mode
 
   def width_scale(self) -> float:
     return 1.0
 
   def eval_rgb(self, u: float) -> tuple[int, int, int]:
-    """Pure 7-color continuous rainbow across ALL states (never tinted by cruise/brake/accel)."""
-    hue = (self.hue_phase + u * 315.0) % 360.0
-    return _hsl_to_rgb(hue, 0.88, 0.52)
+    """Pure continuous rainbow stretched 3x (105 deg span), scrolling opposite to the forward arrows."""
+    hue = (u * 105.0 + self.hue_phase) % 360.0
+    return _hsl_to_rgb(hue, 0.88, 0.45)
 
   def build_ribbon_gradient_stops(self) -> tuple[list[tuple[int, int, int, int]], list[float]]:
-    """Build smooth RGBA stops along u in [0=near hood, 1=far tip] for pure rainbow GPU shader."""
-    base_alpha = 0.62
-    if self.w_hold > 0.5:
-      profile = (
-        (0.00, 0.00), (0.10, 0.78), (0.28, 0.94), (0.50, 0.88),
-        (0.72, 0.76), (0.90, 0.62), (1.00, 0.44),
-      )
-    else:
-      profile = (
-        (0.00, 0.00), (0.09, 0.84), (0.22, 1.00), (0.38, 0.94),
-        (0.54, 0.82), (0.70, 0.62), (0.86, 0.34), (1.00, 0.00),
-      )
+    """Build 20-stop silky RGBA gradient along u in [0=near hood, 1=far tip] (MAX_GRADIENT_COLORS = 20)."""
+    base_alpha = 0.70
+    hold_mode = self.w_hold > 0.5
+    n_stops = 20
 
     rgba_list: list[tuple[int, int, int, int]] = []
     stops: list[float] = []
-    for u, a_mul in profile:
+    for i in range(n_stops):
+      u = i / float(n_stops - 1)
+      # Keep solid alpha all the way to the bottom edge (u = 0) and cosine-ease far tip fade (0.30 -> 1.0)
+      if hold_mode:
+        tf = _clamp((u - 0.35) / 0.65, 0.0, 1.0)
+        fade_far = 1.0 - 0.52 * (tf * tf * (3.0 - 2.0 * tf))
+      else:
+        tf = _clamp((u - 0.30) / 0.70, 0.0, 1.0)
+        fade_far = 0.5 * (1.0 + math.cos(math.pi * tf))
+      a_mul = fade_far
+      if i == n_stops - 1 and not hold_mode:
+        a_mul = 0.0
+
       r, g, b = self.eval_rgb(u)
       a = int(round(_clamp(base_alpha * a_mul, 0.0, 1.0) * 255.0))
       rgba_list.append((r, g, b, a))
-      stops.append(u)
+      stops.append(round(u, 4))
     return rgba_list, stops
 
   def rail_visual(self) -> RailVisual:
@@ -324,7 +332,7 @@ class RainbowPathDynamics:
     if m < 5:
       return []
 
-    step = 2.95
+    step = 4.10
     phase = self.chev_phase % step
     pulse_fast = 0.5 + 0.5 * math.sin(self.pulse_t * 13.0)
     ar, ag, ab = self.arrow_rgb()
@@ -344,22 +352,22 @@ class RainbowPathDynamics:
     chevrons: list[ChevronQuadPair] = []
     span_idx = float(m - 1)
     # Always point forward (+1.0), never flip backward!
-    apex_delta = 1.42
-    thick_delta = 0.48
+    apex_delta = 1.45
+    thick_delta = 0.50
 
-    f = phase + 0.6
-    while f < span_idx - 1.2 and len(chevrons) < 12:
+    f = phase + 0.50
+    while f < span_idx - 0.90 and len(chevrons) < 10:
       f_base = f
       f_tip = f + apex_delta
       f_base_in = f_base - thick_delta
       f_tip_in = f_tip - thick_delta
       f += step
 
-      if f_base_in < 0.35 or f_tip > span_idx - 0.45:
+      if f_base_in < 0.15 or f_tip > span_idx - 0.25:
         continue
 
-      fade_near = _clamp((f_base_in - 0.35) / 1.8, 0.0, 1.0)
-      fade_far = _clamp((span_idx - 0.45 - f_tip) / max(2.2, span_idx * 0.24), 0.0, 1.0)
+      fade_near = _clamp((f_base_in - 0.15) / 1.1, 0.0, 1.0)
+      fade_far = _clamp((span_idx - 0.25 - f_tip) / max(1.6, span_idx * 0.20), 0.0, 1.0)
       fade = fade_near * fade_far
       if fade < 0.06:
         continue
@@ -371,10 +379,10 @@ class RainbowPathDynamics:
       p4 = sample_pt(f_tip_in, 0.50)
       p5 = sample_pt(f_base_in, 0.21)
 
-      if abs(p2[0] - p0[0]) < 14.0:
+      if abs(p2[0] - p0[0]) < 10.0:
         continue
 
-      left_quad = _as_pts([p0, p1, p4, p5])
+      left_quad = _as_pts([p5, p0, p1, p4])
       right_quad = _as_pts([p4, p1, p2, p3])
       outline = _as_pts([p0, p1, p2, p3, p4, p5])
 
@@ -465,15 +473,40 @@ class RainbowPathDynamics:
     )
 
 
+def _safe_int(val, default: int = 0) -> int:
+  if val is None:
+    return default
+  raw = getattr(val, 'raw', val)
+  try:
+    return int(raw)
+  except (TypeError, ValueError):
+    return default
+
+
 def extract_rainbow_telemetry(sm, acceleration_x: Sequence[float] | np.ndarray | None = None) -> RainbowTelemetry:
-  """Extract live C3 telemetry from SubMaster safely (tolerant of partial/mocked messages)."""
-  car_state = sm['carState'] if sm.valid.get('carState', False) else None
-  selfdrive = sm['selfdriveState'] if sm.valid.get('selfdriveState', False) else None
-  lp = sm['longitudinalPlan'] if sm.valid.get('longitudinalPlan', False) else None
-  car_ctrl = sm['carControl'] if ('carControl' in sm and sm.valid.get('carControl', False)) else None
-  radar = sm['radarState'] if ('radarState' in sm and sm.valid.get('radarState', False)) else None
-  model = sm['modelV2'] if ('modelV2' in sm and sm.valid.get('modelV2', False)) else None
-  controls = sm['controlsState'] if ('controlsState' in sm and sm.valid.get('controlsState', False)) else None
+  """Extract live C3 telemetry from SubMaster safely (tolerant of real SubMaster & mocked messages)."""
+  valid_map = getattr(sm, 'valid', None)
+
+  def _sm_get(key: str):
+    if valid_map is not None:
+      try:
+        is_valid = bool(valid_map.get(key, False)) if hasattr(valid_map, 'get') else bool(valid_map[key])
+      except Exception:
+        is_valid = False
+      if not is_valid:
+        return None
+    try:
+      return sm[key]
+    except Exception:
+      return None
+
+  car_state = _sm_get('carState')
+  selfdrive = _sm_get('selfdriveState')
+  lp = _sm_get('longitudinalPlan')
+  car_ctrl = _sm_get('carControl')
+  radar = _sm_get('radarState')
+  model = _sm_get('modelV2')
+  controls = _sm_get('controlsState')
 
   v_ego = float(getattr(car_state, 'vEgo', 0.0) or 0.0)
   a_ego = float(getattr(car_state, 'aEgo', 0.0) or 0.0)
@@ -489,11 +522,11 @@ def extract_rainbow_telemetry(sm, acceleration_x: Sequence[float] | np.ndarray |
   accels = getattr(lp, 'accels', None) if lp is not None else None
   if accels is not None and len(accels) > 0:
     plan_accel = float(accels[0])
-    far_slice = [float(x) for x in accels[2:]] if len(accels) > 2 else [plan_accel]
+    far_slice = [float(accels[i]) for i in range(2, len(accels))] if len(accels) > 2 else [plan_accel]
     far_plan_accel = min(far_slice)
   elif acceleration_x is not None and len(acceleration_x) > 0:
     plan_accel = float(acceleration_x[0])
-    far_slice = [float(x) for x in acceleration_x[2:]] if len(acceleration_x) > 2 else [plan_accel]
+    far_slice = [float(acceleration_x[i]) for i in range(2, len(acceleration_x))] if len(acceleration_x) > 2 else [plan_accel]
     far_plan_accel = min(far_slice)
   else:
     plan_accel = a_ego
@@ -507,7 +540,7 @@ def extract_rainbow_telemetry(sm, acceleration_x: Sequence[float] | np.ndarray |
   lc_state = getattr(meta, 'laneChangeState', None) if meta is not None else None
   lc_dir_raw = str(getattr(meta, 'laneChangeDirection', 'none') or 'none').lower()
   lc_state_str = str(lc_state or 'off').lower()
-  lc_active = ('off' not in lc_state_str) and lc_state not in (None, 0)
+  lc_active = ('off' not in lc_state_str) and lc_state_str not in ('', 'none', '0')
   if 'left' in lc_dir_raw:
     lc_dir = 'left'
   elif 'right' in lc_dir_raw:
@@ -531,9 +564,9 @@ def extract_rainbow_telemetry(sm, acceleration_x: Sequence[float] | np.ndarray |
     brake_pressed=bool(getattr(car_state, 'brakePressed', False)),
     gas_pressed=bool(getattr(car_state, 'gasPressed', False)),
     brake_hold=bool(getattr(car_state, 'brakeHoldActive', False)),
-    soft_hold=int(getattr(car_state, 'softHoldActive', 0) or 0) > 0,
+    soft_hold=_safe_int(getattr(car_state, 'softHoldActive', 0)) > 0,
     allow_throttle=bool(getattr(lp, 'allowThrottle', True)) if lp is not None else True,
-    x_state=int(getattr(lp, 'xState', 0) or 0) if lp is not None else 0,
+    x_state=_safe_int(getattr(lp, 'xState', 0)) if lp is not None else 0,
     has_lead=has_lead,
     lead_d_rel=lead_d_rel,
     lane_change_dir=lc_dir,
