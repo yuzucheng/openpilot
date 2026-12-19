@@ -309,7 +309,7 @@ final class MainViewController: UIViewController, NetServiceBrowserDelegate, Net
         statusLabel.textColor = .lightGray
         statusLabel.font = .systemFont(ofSize: 14)
 
-        hostField.placeholder = "C3 局域网 IP (如 192.168.11.221)"
+        hostField.placeholder = "C3 局域网 IP (如 192.168.1.100)"
         hostField.textColor = .white
         hostField.backgroundColor = fieldBg
         hostField.layer.cornerRadius = 12

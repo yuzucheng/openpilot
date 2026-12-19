@@ -21,13 +21,14 @@ from encoder import Encoder, SoftEncoder
 from audio import AudioMirror, SAMPLE_RATE as AUDIO_RATE
 
 HERE = Path(__file__).resolve().parent
+STATE = Path(os.getenv('C3_STATE', HERE))
 DIRECT = os.getenv('C3_DIRECT', '1') == '1'
 INPUT = os.getenv('C3_INPUT') == '1'
 TEST = os.getenv('C3_TEST') == '1'
 if TEST:
   DIRECT = False
 PORT = 8743
-KEY = (HERE / 'key').read_text().strip()
+KEY = (STATE / 'key').read_text().strip()
 assert len(KEY) >= 16
 AUTH = 'Basic ' + base64.b64encode(('c3:' + KEY).encode()).decode()
 
@@ -42,7 +43,7 @@ sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 sock.setblocking(False)
 pending = False
 next_request = 0.0
-clients = HERE / 'clients'
+clients = STATE / 'clients'
 buf = None
 fd = None
 reader = None
@@ -51,6 +52,8 @@ audio_feed = None
 
 def set_screen_off(off: bool):
   global saved_brightness
+  if not INPUT:
+    return
   if buf is not None:
     buf[60] = 1 if off else 0
   if not BL_DIR.exists():
@@ -388,9 +391,9 @@ def main():
   audio_feed = None if TEST else AudioMirror()
   import subprocess, sys
   reader = subprocess.Popen([sys.executable, str(HERE / 'display.py')]) if DIRECT and not TEST else None
-  (HERE / 'server.pid').write_text(str(os.getpid()))
+  (STATE / 'server.pid').write_text(str(os.getpid()))
   ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-  ctx.load_cert_chain(HERE / 'cert.pem', HERE / 'private.pem')
+  ctx.load_cert_chain(STATE / 'cert.pem', STATE / 'private.pem')
   app = web.Application(middlewares=[auth], client_max_size=65536)
   app.router.add_get('/stream', stream)
   app.router.add_get('/preview', preview)

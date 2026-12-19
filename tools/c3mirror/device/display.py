@@ -22,6 +22,7 @@ def read_exact(fd, view):
 
 
 def main():
+  parent = os.getppid()
   proc = None
   seq = 0
   last = 0.0
@@ -35,7 +36,7 @@ def main():
     buf = mmap.mmap(fd.fileno(), CAPACITY)
     mv = memoryview(buf)
     try:
-      while True:
+      while os.getppid() == parent:
         now = time.monotonic()
         stamp, mode, _ = struct.unpack_from('<dII', buf, 32)
         mirror_off = buf[60] == 1
@@ -65,7 +66,7 @@ def main():
         if wait > 0:
           time.sleep(wait)
         if not proc:
-          proc = subprocess.Popen(['sudo', '-n', str(Path(__file__).resolve().with_name('scanout'))],
+          proc = subprocess.Popen(['sudo', '-n', os.getenv('C3_SCANOUT') or str(Path(__file__).resolve().with_name('scanout'))],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         last = time.monotonic()
         proc.stdin.write(str(mode).encode())

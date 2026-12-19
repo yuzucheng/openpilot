@@ -876,6 +876,14 @@ function launch {
     show_startup_failure "Native Params do not match this checkout"
   fi
   start_big_model_update
+  # Optional C3 LAN mirror. Never hold the checkout lock or delay manager.
+  if [ -f /TICI ] && [ -f /AGNOS ] && [ -z "${OPENPILOT_PREFIX:-}" ] && [ -z "${SIMULATION:-}" ] && [ ! -e /data/c3mirror/disabled ]; then
+    (
+      exec 9>&-
+      unset CARROT_BOOT_LOCK_FD
+      exec nice -n 16 python3 -Bu "$DIR/tools/c3mirror/device/watchdog.py"
+    ) </dev/null >/tmp/c3mirror.log 2>&1 &
+  fi
   if ! run_startup_command start_manager; then
     show_startup_failure "Manager failed to start"
   fi

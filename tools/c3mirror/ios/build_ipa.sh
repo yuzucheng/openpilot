@@ -4,10 +4,10 @@ cd "$(dirname "$0")"
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 BUILD_DIR="$PWD/build"
 APP_DIR="$BUILD_DIR/Payload/C3Mirror.app"
-OUT_IPA="$(cd .. && pwd)/dist/C3-Mirror-v0.4.0-unsigned.ipa"
+OUT_IPA="$(cd .. && pwd)/dist/C3-Mirror-v0.4.1-unsigned.ipa"
 
 rm -rf "$BUILD_DIR"
-mkdir -p "$APP_DIR"
+mkdir -p "$APP_DIR" ../dist
 
 echo "Compiling arm64 iOS binary..."
 xcrun --sdk iphoneos swiftc \

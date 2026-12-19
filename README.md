@@ -207,6 +207,10 @@ carrotpilot is based on [openpilot](https://github.com/commaai/openpilot), devel
 
 ## 简体中文
 
+### egpucp 分支的 C3 投屏
+
+本分支在 C3 / C3X 上自动启动 C3 Mirror。安装 [Android 测试 APK](https://github.com/yuzucheng/C3Mirror/releases/download/v0.4.1/C3-Mirror-v0.4.1-debug.apk)，与 C3 接入同一个可信局域网后点搜索或输入设备 IP。免配对模式下同网设备也可访问画面，请勿暴露到公网。[使用说明与旧版本兼容范围](tools/c3mirror/README.md)
+
 carrotpilot 是一个基于 [openpilot](https://github.com/commaai/openpilot) 的独立驾驶辅助软件项目，主要面向现代·起亚·Genesis 车辆的兼容性、纵向控制质量和真实驾驶体验进行开发与改进。
 
 carrotpilot 不是由 comma.ai 开发、审查、批准或正式支持的 openpilot 发行版。它包含与上游 openpilot 不同的车辆控制、安全策略和 Driver Monitoring 逻辑，因此不能假设这两个项目在行为和支持要求上完全相同。

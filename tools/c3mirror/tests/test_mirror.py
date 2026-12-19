@@ -190,9 +190,9 @@ class InputTests(unittest.TestCase):
       self.assertFalse(self.h.screen_off)
 
   def test_install_and_rollback(self):
-    src=ROOT.parent/'upstream-review/openpilot-egpucp/openpilot'
-    if not (src/install.APP).exists():
-      src=ROOT.parent/'openpilot-egpucp-sync/openpilot'
+    if not os.environ.get('OPENPILOT_ROOT'):
+      self.skipTest('Set OPENPILOT_ROOT to an unpatched compatible checkout')
+    src=Path(os.environ['OPENPILOT_ROOT'])/'openpilot'
     work=self.root/'op'
     for f in (install.APP,*install.EXTRA):
       (work/f).parent.mkdir(parents=True,exist_ok=True)

@@ -20,6 +20,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import android.content.SharedPreferences;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
@@ -39,7 +40,8 @@ final class StreamLink {
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final String host, pairing, clientId;
+    private final String host, clientId;
+    private final SharedPreferences prefs;
     private final int quality;
     private final boolean initialScreenOff;
     private final Listener listener;
@@ -61,11 +63,11 @@ final class StreamLink {
     private int audioRate;
     private volatile boolean muted;
 
-    StreamLink(Surface surface, String host, String pairing, int quality, String clientId,
+    StreamLink(Surface surface, String host, SharedPreferences prefs, int quality, String clientId,
                boolean initialScreenOff, Listener listener) {
         this.surface = surface;
         this.host = host;
-        this.pairing = pairing;
+        this.prefs = prefs;
         this.quality = quality;
         this.clientId = clientId;
         this.initialScreenOff = initialScreenOff;
@@ -90,8 +92,6 @@ final class StreamLink {
     }
 
     private SSLSocket openTls(int readTimeoutMs) throws Exception {
-        int dash = pairing.indexOf('-');
-        String pin = dash > 0 ? pairing.substring(0, dash) : "";
         X509TrustManager tm = new X509TrustManager() {
             @Override public void checkClientTrusted(X509Certificate[] c, String a) throws CertificateException { throw new CertificateException(); }
             @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
@@ -100,7 +100,8 @@ final class StreamLink {
                     byte[] d = MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
                     StringBuilder sb = new StringBuilder(64);
                     for (byte b : d) sb.append(String.format("%02x", b));
-                    if (pin.length() != 16 || !sb.toString().startsWith(pin)) throw new CertificateException("pin");
+                    String pin = prefs.getString("tls." + host, null);
+                    if (pin != null && !sb.toString().equals(pin)) throw new CertificateException("pin");
                 } catch (CertificateException ce) { throw ce; }
                 catch (Exception e) { throw new CertificateException(e); }
             }
@@ -168,6 +169,18 @@ final class StreamLink {
             if (code == 409) { uiStatus("busy", false); return; }
             if (code == 401 || code == 403) { uiStatus("auth", false); return; }
             if (code != 101) { uiStatus("retry", false); return; }
+            // Remember a new device only after the TLS and WebSocket handshakes.
+            synchronized (StreamLink.class) {
+                String key = "tls." + host;
+                byte[] der = s.getSession().getPeerCertificates()[0].getEncoded();
+                StringBuilder hash = new StringBuilder(64);
+                for (byte b : MessageDigest.getInstance("SHA-256").digest(der)) hash.append(String.format("%02x", b));
+                String saved = prefs.getString(key, null);
+                if (saved == null ? !prefs.edit().putString(key, hash.toString()).commit() : !saved.equals(hash.toString())) {
+                    uiStatus("auth", false);
+                    return;
+                }
+            }
 
             s.setSoTimeout(5000);
             out = s.getOutputStream();

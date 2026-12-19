@@ -37,7 +37,6 @@ import java.util.UUID;
 public class MainActivity extends Activity {
     private static final int MINT = Color.rgb(88, 232, 192);
     private static final int DARK_PILL = 0xC8102030;
-    private static final String CERT_PIN = "9c862db056b4109a-";
 
     private SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -95,14 +94,6 @@ public class MainActivity extends Activity {
         return id;
     }
 
-    private String identity() {
-        String k = prefs.getString("key", null);
-        if (k == null || !k.startsWith(CERT_PIN)) {
-            k = CERT_PIN + UUID.randomUUID().toString().replace("-", "");
-            prefs.edit().putString("key", k).apply();
-        }
-        return k;
-    }
 
     private void layoutVideo() {
         int rw = root.getWidth(), rh = root.getHeight();
@@ -348,7 +339,6 @@ public class MainActivity extends Activity {
             showPanel("请检查 C3 的局域网 IPv4 地址");
             return;
         }
-        String code = identity();
         wanted = true;
         connecting = true;
         pendingVideo = 0;
@@ -366,7 +356,7 @@ public class MainActivity extends Activity {
         int q = quality.getSelectedItemPosition();
 
         link = new StreamLink(surfaceReady ? screen.getHolder().getSurface() : null,
-                ip, code, q, clientId(), autoOff.isChecked(), new StreamLink.Listener() {
+                ip, prefs, q, clientId(), autoOff.isChecked(), new StreamLink.Listener() {
             @Override public void onStatus(String value, boolean off) {
                 switch (value) {
                     case "retry": retry(); break;
@@ -377,7 +367,7 @@ public class MainActivity extends Activity {
                     case "view":
                     case "sleep":
                         if (connecting) {
-                            prefs.edit().putString("host", ip).putString("key", code)
+                            prefs.edit().putString("host", ip)
                                  .putInt("quality", q).putBoolean("auto", auto.isChecked())
                                  .putBoolean("autoOff", autoOff.isChecked()).apply();
                         }

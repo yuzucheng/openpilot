@@ -268,7 +268,9 @@ final class AudioPlayer {
 }
 
 final class StreamClient: NSObject, URLSessionWebSocketDelegate, URLSessionDelegate {
-    private static let certPinPrefix = "9c862db056b4109a"
+    private static let pinLock = NSLock()
+    private var pendingPin: String?
+    private var pinKey: String { "tls." + host }
 
     private let host: String
     private let quality: Int
@@ -402,6 +404,16 @@ final class StreamClient: NSObject, URLSessionWebSocketDelegate, URLSessionDeleg
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didOpenWithProtocol protocol: String?) {
+        Self.pinLock.lock()
+        let saved = UserDefaults.standard.string(forKey: pinKey)
+        guard let pin = pendingPin, saved == nil || saved == pin else {
+            Self.pinLock.unlock()
+            webSocketTask.cancel(with: .policyViolation, reason: nil)
+            notifyStatus("auth", false)
+            return
+        }
+        UserDefaults.standard.set(pin, forKey: pinKey)
+        Self.pinLock.unlock()
         if initialScreenOff {
             sendScreenOff(true)
         }
@@ -422,7 +434,9 @@ final class StreamClient: NSObject, URLSessionWebSocketDelegate, URLSessionDeleg
         let der = SecCertificateCopyData(leaf) as Data
         let digest = SHA256.hash(data: der)
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        if hex.hasPrefix(Self.certPinPrefix) {
+        let saved = UserDefaults.standard.string(forKey: pinKey)
+        if challenge.protectionSpace.host == host && (saved == nil || saved == hex) {
+            pendingPin = hex
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             notifyStatus("auth", false)

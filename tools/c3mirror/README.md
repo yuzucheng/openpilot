@@ -1,20 +1,45 @@
-# C3 Mirror v0.4.0
+# C3 Mirror · egpucp
 
-超轻、超低延迟 C3 无线投屏、反向触控、实时音频与熄屏控制套件（支持 Android 与未签名 iOS）。
+[安卓 v0.4.1 测试 APK](https://github.com/yuzucheng/C3Mirror/releases/download/v0.4.1/C3-Mirror-v0.4.1-debug.apk) · [独立客户端项目及未签名 iOS 版](https://github.com/yuzucheng/C3Mirror)
 
-## 特性
-- **极简零依赖客户端**：移除 45 MB WebRTC/Kotlin 依赖栈，Android APK 仅 **60 KB**；新增纯原生 Swift 未签名 iOS `.ipa`（1.04 MB，支持 iOS 15.0+）。
-- **直连超低延迟 & 高画质**：TLS WebSocket (`/stream`, `TCP_NODELAY`) + QCOM V4L2 硬件 H.264 编码 + Android `MediaCodec` / iOS `AVSampleBufferDisplayLayer` 硬解直出；ARM64 NEON 加速 DRM 采图；全三档 20 fps（512p 2.4 Mbps / 640p 5.0 Mbps / 960p 9.0 Mbps，默认高清 960p）。
-- **实时音频转发**：订阅 openpilot `soundd` 与 Carrot 语音提示，48 kHz 单声道 16-bit PCM 零编码延迟转发（静音零流量），支持一键 `声音/静音`。
-- **C3 熄屏功能**：投屏时可一键关闭 C3 物理面板背光（`brightness=0 / bl_power=4`），保持后台渲染与实时投屏/触控；点击亮屏、断连、退后台或物理触摸 C3 屏幕均立即恢复亮屏。
-- **局域网免确认直连**：同一局域网私网 IPv4 内直连，自动 NSD/Bonjour 发现，单客户端独占防抢占，内置 `Carrot :7000` 网页与画中画小窗。
+## 车友使用
 
-## 安装与部署
-- **Android**：直接安装 `dist/C3-Mirror-v0.4.0.apk`（Android 8+）。
-- **iOS（未签名）**：通过 TrollStore / AltStore / Sideloadly / 轻松签安装 `dist/C3-Mirror-v0.4.0-unsigned.ipa`。
-- **C3 设备端**：将 `device/` 部署到 `/data/c3mirror`（权限 700），执行 `bash manage.sh build`，若 openpilot 已内置 UI 钩子可直接 `bash manage.sh control` 启动；否则先 `bash manage.sh install-input` 再启动。开机自启执行 `python3 boot.py enable`。
+1. 在已包含自动启动功能的 egpucp 版 C3 / C3X 上，随 openpilot 自动启动服务，无需另装设备端。原有投屏服务已正常运行的设备可直接连接。
+2. 手机或车机安装 APK，允许局域网通信。与 C3 连接同一可信 Wi-Fi，搜索后点击连接屏幕。发现失败时输入 C3 当前的私网 IPv4，不带端口。
+3. 连接使用 8743 上的 WSS /stream。7000 是独立的 Carrot 网页，能打开网页不代表可以投屏。没有 Carrot 的分支不能使用这个网页入口。
+4. 首次连接自动记住该 IP 的证书指纹。提示证书变化请先确认设备身份。一次只允许一个客户端。保持 C3 和手机处于可信、隔离的网络，勿转发端口到公网。局域网内其他设备也可能连接、查看屏幕和请求触控。请停车操作。
 
-## 构建与测试
-- Android：`JAVA_HOME=<jdk17> ANDROID_HOME=<sdk> ./gradlew assembleDebug`
-- iOS（未签名 IPA）：`bash ios/build_ipa.sh`
-- 单元测试：`python3 -m unittest discover -s tests -v`
+## 不升级 CP 的独立组件（实验版）
+
+适用于希望保留现有分支、且没有部署过服务的 AGNOS C3 / C3X。手机 APK 无法自行获取另一台设备的屏幕。旧版 egpucp 和其他分支需要设备所有者在 C3 上安装一次服务。无需更新、重置或改写 openpilot 仓库。
+
+- 只有匹配内置 C3 Mirror UI 接口的版本才会启用触控和背光控制，沿用停车和行驶状态限制。无接口时尝试通过 DRM 只读采屏，要求 1080×2160 面板、gcc、libdrm 开发头、允许本机采屏的 sudo 权限、可用的 PyAV/libx264、aiohttp 和 NumPy。音频依赖匹配的 soundd。
+- sunnypilot 等分支尚未实机验证。系统镜像、采屏权限、Python 环境、编码库或启动脚本不兼容时可能无法使用。不会自动下载依赖或强制修改自定义启动器。
+- 安装器只适用于标准 /data/continue.sh 和全新 /data/c3mirror 目录。会备份原启动脚本，添加投屏自启，首次生成本机独立证书。只在停车熄火后由设备所有者通过已有的授权终端操作。
+
+在电脑上从本目录构建，或使用发布的同名文件
+
+```bash
+python3 -B portable/build.py C3Mirror-Portable.pyz
+```
+
+把文件传到 C3 的 /data 目录，在 C3 终端运行以下命令，成功后停车重启一次
+
+```bash
+python3 /data/C3Mirror-Portable.pyz install
+```
+
+独立组件取消自启用 `python3 /data/c3mirror/boot.py disable` 后重启。以后换成自带投屏的 egpucp 时，独立组件会让出启动权。原有手动服务端口已被占用时，分支不会再启动第二个服务。
+
+## 运行与排查
+
+- 启动脚本在依赖和构建检查后异步启动 watchdog.py，关闭仓库锁描述符，服务异常退出时退避重试。启动故障不阻塞驾驶进程。模拟环境不自动启动。
+- 查看 /tmp/c3mirror.log，独立组件查看 /tmp/c3mirror-portable.log。使用 `touch /data/c3mirror/disabled` 后重启可停用内置或独立服务，移除该标记并重启可恢复。
+- 客户端始终重连时，先核对 IP 和热点设备隔离。C3 本机执行 `curl -ks -o /dev/null -w '%{http_code}' https://127.0.0.1:8743/preview` 返回 401 表示诊断接口在运行。它本身不能证明视频采集正常。
+- 设备私钥仅保存在 C3 的 /data/c3mirror，勿分享该目录。更新客户端不需要删除设备证书。
+
+## 开发
+
+Android 使用 JDK 17 和 Android SDK 34，执行 `./gradlew assembleDebug`。iOS 需要 Xcode，执行 `bash ios/build_ipa.sh`。客户端实现与独立项目 v0.4.1 同步。
+
+运行 `python3 -B -m unittest discover -s tests -v`。软编码回环测试使用 aiohttp、numpy、av、cv2 和 OpenSSL。安装回滚测试可将 OPENPILOT_ROOT 指向未集成的 31b1382 仓库副本。测试使用隔离目录及合成画面，不代表实机验收。
