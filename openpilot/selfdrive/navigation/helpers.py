@@ -15,6 +15,10 @@ VALHALLA_SIDED_TYPES = {  # (straight, right, left)
 }
 VALHALLA_TURN_TYPES = {'straight': 8, 'slight right': 9, 'right': 10, 'sharp right': 11, 'uturn': 13,
                        'sharp left': 14, 'left': 15, 'slight left': 16}  # turn, continue, new name, end of road
+# Nav models (e.g. n16) take distance / 100 in navigation[-1]. Unbounded highway
+# maneuver distances (tens to hundreds of km) produce huge out-of-distribution
+# activations that collapse yStd to ~0 and bias desiredCurvature hard left.
+MAX_NAVIGATION_DISTANCE_M = 1000.0
 
 
 def valhalla_type(maneuver_type: str, modifier: str) -> int | None:
@@ -32,7 +36,7 @@ def navigation_input(maneuvers: Any, traveled: float) -> np.ndarray:
   navigation = np.zeros(VALHALLA_COMMAND_COUNT + 1, dtype=np.float32)
   for maneuver in maneuvers:
     command, distance = valhalla_type(maneuver.type, maneuver.modifier), maneuver.distance - traveled
-    if command is not None and command > 6 and math.isfinite(distance) and distance >= 0:
+    if command is not None and command > 6 and math.isfinite(distance) and 0 <= distance <= MAX_NAVIGATION_DISTANCE_M:
       navigation[command], navigation[-1] = 1, distance / 100
       break
   return navigation

@@ -7,6 +7,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
   deceleration_source_presentation,
   format_vehicle_navi_junction,
 )
+from openpilot.selfdrive.modeld.egpu_telemetry import format_hud_telemetry, read_egpu_telemetry
 from openpilot.selfdrive.ui.amapnavi_overlay import draw_bsd_panel, draw_ext_state_badge, ext_state_from
 from openpilot.selfdrive.ui.big_model_badge import draw as draw_model_progress
 from openpilot.selfdrive.ui.carrot_gps_badge import draw_phone_gps_badge
@@ -295,7 +296,8 @@ class HudRenderer(Widget):
     self._refresh_hud_params(time.monotonic())
     self._plot_renderer.update(self._show_plot_mode)
     state = self._overlay_state
-    key = (state.key if state else None, self._blink_timer <= 8, self._disp_timer < 32, self._show_plot_mode)
+    egpu_key = format_hud_telemetry(read_egpu_telemetry()) if ui_state.usbgpu_active else None
+    key = (state.key if state else None, self._blink_timer <= 8, self._disp_timer < 32, self._show_plot_mode, egpu_key)
     self._overlay.draw(rect, self._paint, key, enabled=state is not None and state.enabled,
                        urgent=state is not None and state.urgent)
 
@@ -365,28 +367,50 @@ class HudRenderer(Widget):
       "not_compiled": COLORS.ORANGE_230,
       "ready": COLORS.WHITE_210,
     }[state]
+    sub_text = ""
+    if state == "active":
+      hud_tel = format_hud_telemetry(read_egpu_telemetry())
+      if hud_tel is not None:
+        text, sub_text, thermal_level = hud_tel
+        if thermal_level == "hot":
+          color = COLORS.RED_210
+        elif thermal_level == "warm":
+          color = COLORS.ORANGE_230
     font = gui_app.font(FontWeight.DISPLAY) if not text.isascii() else self._font_semi_bold
-    font_size = 30 if not text.isascii() else 38
+    font_size = (34 if sub_text else 30) if not text.isascii() else 38
     text_size = measure_text_cached(font, text, font_size)
+    sub_font_size = 24
+    sub_size = measure_text_cached(self._font_semi_bold, sub_text, sub_font_size) if sub_text else rl.Vector2(0, 0)
     pad_x, pad_y = 18, 8
-    badge_w = text_size.x + pad_x * 2
+    line_gap = 4 if sub_text else 0
+    badge_w = max(text_size.x, sub_size.x) + pad_x * 2
+    badge_h = text_size.y + line_gap + sub_size.y + pad_y * 2
     exp_button_left = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size
     badge = rl.Rectangle(
       exp_button_left - badge_w - 24,
       rect.y + 24,
       badge_w,
-      text_size.y + pad_y * 2,
+      badge_h,
     )
     rl.draw_rectangle_rounded(badge, 0.35, 8, rl.Color(0, 0, 0, 150))
     rl.draw_rectangle_rounded_lines_ex(badge, 0.35, 8, 3, color)
     rl.draw_text_ex(
       font,
       text,
-      rl.Vector2(badge.x + pad_x, badge.y + pad_y),
+      rl.Vector2(badge.x + (badge_w - text_size.x) / 2, badge.y + pad_y),
       font_size,
       0,
       color,
     )
+    if sub_text:
+      rl.draw_text_ex(
+        self._font_semi_bold,
+        sub_text,
+        rl.Vector2(badge.x + (badge_w - sub_size.x) / 2, badge.y + pad_y + text_size.y + line_gap),
+        sub_font_size,
+        0,
+        COLORS.WHITE_210,
+      )
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""

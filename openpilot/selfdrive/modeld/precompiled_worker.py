@@ -153,6 +153,8 @@ def main():
       control.flush()
       progress.mark('idle')
       diagnostics = RuntimeDiagnostics('precompiled_worker', cloudlog.event)
+      from openpilot.selfdrive.modeld.egpu_telemetry import EgpuTelemetryReporter
+      telemetry = EgpuTelemetryReporter(Device[device], manifest.get('gpu_arch', ''))
       while command := sys.stdin.buffer.read(1):
         if command == b'q':
           break
@@ -188,6 +190,7 @@ def main():
         control.write(b'1\n')
         control.flush()
         progress.mark('idle')
+        telemetry.maybe_record((finished - started) * 1000)
         # Timings include transfers/synchronization; these are not pure GPU
         # kernel durations. Keep the pipe protocol and the compiled graph intact.
         diagnostics.record(context={'gpu_arch': manifest['gpu_arch'], 'format': manifest['format'],

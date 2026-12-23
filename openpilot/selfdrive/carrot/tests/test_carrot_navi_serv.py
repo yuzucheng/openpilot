@@ -461,3 +461,9 @@ def test_curve_selection_ignores_retired_model_speed(monkeypatch, mode, expected
   result = sent['carrotMan'].carrotMan
   assert result.desiredSource == expected_source
   assert result.desiredSpeed == (125 if mode == 1 else expected_speed)
+  if mode == 2:
+    # Highway/mountain curves far from any TBT maneuver still fuse route_speed with vision.
+    serv.xDistToTurn = 150000
+    serv.update_navi('', sm, pm, 110., [], [], 70., 'gpsLocationExternal')
+    result = sent['carrotMan'].carrotMan
+    assert (result.desiredSource, result.desiredSpeed) == ('route', 70)

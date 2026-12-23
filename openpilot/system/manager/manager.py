@@ -14,6 +14,7 @@ from openpilot.common.utils import atomic_write
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.atc_params import migrate_atc_params
+from openpilot.common.custom_defaults import apply_car_profile_defaults, apply_global_defaults
 from openpilot.common.lateral_geometry_params import migrate_lateral_geometry_params
 from openpilot.common.stopping_params import get_stopping_speed
 from openpilot.common.repo_update import release_boot_lock
@@ -38,6 +39,8 @@ def set_default_params():
     if default_value is not None:
       params.put(k, default_value)
       print(f"SetToDefault[{k}]={default_value}")
+  apply_global_defaults(params, force=True)
+  apply_car_profile_defaults(params, force=True)
 
 def get_default_params_key():
   return Params().all_keys()
@@ -89,11 +92,13 @@ def manager_init() -> UpdateStatus:
   migrate_atc_params(params)
   migrate_lateral_geometry_params(params)
 
-  # set unset params to their default value
+  # set unset params to custom defaults first, then stock C++ defaults
+  apply_global_defaults(params)
   for k in params.all_keys():
     default_value = params.get_default_value(k)
     if default_value is not None and params.get(k) is None:
       params.put(k, default_value)
+  apply_car_profile_defaults(params)
 
   get_stopping_speed(params, blocking=True)
   configure_wide_camera(params)
@@ -218,6 +223,7 @@ def manager_thread(update_status: UpdateStatus) -> None:
     elif not started and started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)
       Params('/dev/shm/params').remove('NavDestinationTemporary')
+      apply_car_profile_defaults(params)
 
     ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'] if ps.pandaType != log.PandaState.PandaType.unknown)
     if ignition and not ignition_prev:

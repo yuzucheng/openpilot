@@ -1,5 +1,6 @@
 import threading
 
+from openpilot.selfdrive.modeld.egpu_telemetry import format_settings_telemetry, read_egpu_telemetry
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.hardware.usbgpu import check_usbgpu, get_usbgpu_device, usbgpu_status
 from openpilot.system.ui.lib.multilang import tr
@@ -15,12 +16,17 @@ class UsbGpuLayout(Widget):
     self._check_result = "not checked"
     self._scroller = Scroller([
       text_item(lambda: tr("eGPU Status"), self._status),
+      text_item(lambda: tr("eGPU Telemetry"), self._telemetry),
       text_item(lambda: tr("USB Link"), self._link),
       text_item(lambda: tr("Connection Check"), lambda: self._check_result),
       button_item(lambda: tr("Check eGPU"), lambda: tr("CHECK"),
                   lambda: tr("Checks USB 5 Gbps, firmware, 12V/PCIe, and GPU execution."),
                   callback=self._start_check, enabled=ui_state.is_offroad),
     ], line_separator=True, spacing=0)
+
+  @staticmethod
+  def _telemetry() -> str:
+    return format_settings_telemetry(read_egpu_telemetry())
 
   @staticmethod
   def _status() -> str:

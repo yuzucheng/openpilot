@@ -53,8 +53,11 @@ def test_unknown_tbt_does_not_become_straight_and_distance_is_finite():
   maneuvers = [NS(type='invalid', modifier='', distance=50), NS(type='turn', modifier='left', distance=120)]
   result = navigation_input(maneuvers, 20)
   assert result[15] == 1 and result[-1] == 1.
-  for distance in (float('nan'), float('inf'), -1):
+  for distance in (float('nan'), float('inf'), -1, 1001, 203704.0):
     assert not navigation_input([NS(type='turn', modifier='right', distance=distance)], 0).any()
+  # Boundary at 1000m remains active
+  edge = navigation_input([NS(type='fork', modifier='left', distance=1000.0)], 0)
+  assert edge[24] == 1 and edge[-1] == 10.0
 
 
 def test_source_priority_no_route_mixing_and_disconnect_resumes_saved_mapbox():

@@ -15,12 +15,13 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 
 NO_LIMIT_KPH = 250.0
 MIN_MODEL_SPEED = 3.0
-MAX_MODEL_TIME = 6.0
-MAX_PREVIEW_DISTANCE = 180.0
+MIN_CURVE_CURVATURE = 0.0025  # R > 400 m wide highway bends do not trigger slowdown
+MAX_MODEL_TIME = 8.0
+MAX_PREVIEW_DISTANCE = 240.0
 TARGET_LAT_ACCEL = 1.9
-APPROACH_DECEL = 1.0
+APPROACH_DECEL = 0.60
 APPROACH_JERK = 0.8
-RESPONSE_TIME = 1.0
+RESPONSE_TIME = 1.85
 RELEASE_HOLD = 0.35
 GEOMETRY_RELEASE_WINDOW = 0.25
 GEOMETRY_MIN_SPAN = 0.20
@@ -83,7 +84,7 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
       continue
     found_valid = True
     curve = float(np.median(curvature[neighbourhood]))
-    if abs(curve) < 1e-6:
+    if abs(curve) < MIN_CURVE_CURVATURE:
       continue
     curve_ms = max(floor_ms, math.sqrt(lateral_budget / abs(curve)))
     braking_distance = max(0.0, distance[i] - response_distance)

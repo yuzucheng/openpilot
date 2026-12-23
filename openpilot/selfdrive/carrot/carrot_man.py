@@ -516,7 +516,7 @@ class CarrotMan:
 
     distance_interval = 10.0
     out_speed = 300
-    path, self.navi_points_start_index, start_point = get_path_after_distance(self.navi_points_start_index, self.navi_points, current_position, 300)
+    path, self.navi_points_start_index, start_point = get_path_after_distance(self.navi_points_start_index, self.navi_points, current_position, 450)
     relative_coords = []
     if path:
         #relative_coords = gps_to_relative_xy(path, current_position, heading_deg)
@@ -545,8 +545,8 @@ class CarrotMan:
                 curvature = calculate_curvature(p1, p2, p3)
                 curvatures.append(curvature)
                 speed = np.interp(abs(curvature), V_CURVE_LOOKUP_BP, V_CRUVE_LOOKUP_VALS)
-                if abs(curvature) < 0.02:
-                  speed = max(speed, self.carrot_serv.nRoadLimitSpeed)
+                if abs(curvature) < 0.003:
+                  speed = 300.0
                 speeds.append(speed)
                 distances.append(distance)
             #print(f"curvatures= {[round(s, 4) for s in curvatures]}")
@@ -582,9 +582,14 @@ class CarrotMan:
 
                 out_speeds[i] = adjusted_speed
 
-            #distance_advance = self.sm['carState'].vEgo * 3.0  # Advance distance by 3.0 seconds
-            #out_speed = interp(distance_advance, distances, out_speeds)
-            out_speed = out_speeds[0]
+            # Advance deceleration lookahead ~1.5s to cover planner/actuator lag when
+            # approaching a bend, while keeping out_speeds[0] as ceiling inside the bend.
+            advance_m = min(60.0, max(0.0, (v_ego_kph / 3.6) * 1.5))
+            if advance_m > 0.0 and len(out_speeds) > 1:
+              sample_dists = [i * distance_interval for i in range(len(out_speeds))]
+              out_speed = min(out_speeds[0], float(np.interp(advance_m, sample_dists, out_speeds)))
+            else:
+              out_speed = out_speeds[0]
             #print(f"out_speeds= {[round(s, 1) for s in out_speeds]}")
     else:
         resampled_points = []
