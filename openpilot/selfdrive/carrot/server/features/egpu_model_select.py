@@ -72,13 +72,40 @@ def _downloader_running() -> bool:
   return False
 
 
-def start_model_download() -> bool:
+def _manifest_url(sha: str | None) -> str | None:
+  """Manifest URL for `sha`, independent of the model pinned for the current boot."""
+  if not isinstance(sha, str) or len(sha) != 64:
+    return None
+  try:
+    key = _reviewed_key(sha)
+    if key is not None:
+      from openpilot.common import big_model_catalog
+      url = big_model_catalog.catalog()[key].get('manifest_url')
+      if isinstance(url, str) and url:
+        return url
+  except Exception:
+    pass
+  try:
+    meta = model_catalog._sync_from_state()['models'].get(sha, {})
+    url = meta.get('url')
+    if isinstance(url, str) and url:
+      return urljoin(url, 'manifest.json')
+  except Exception:
+    pass
+  return None
+
+
+def start_model_download(manifest_url: str | None = None) -> bool:
   """Start the background downloader now; True when one is running.
 
   Picking a model (or a delivery) is the user asking for that artifact, so the page drives
   the download instead of leaving it to the next boot. The downloader decides what is still
   missing, retries transient failures itself and reports through status.json, which the page
   already polls through /api/egpu/model. It is detached and never blocks the request.
+
+  An explicit manifest URL is required: without it the helper falls back to the reviewed
+  catalog's boot pin, which is still the *old* model until reboot, so a pick would quietly
+  "download" the model that is already on disk.
   """
   if _downloader_running():
     return True
@@ -86,11 +113,13 @@ def start_model_download() -> bool:
     env = dict(os.environ, PYTHONUNBUFFERED='1')
     if not env.get('PYTHONPATH'):
       env['PYTHONPATH'] = os.pathsep.join(path for path in sys.path if path)
+    command = [sys.executable, '-m', 'openpilot.selfdrive.modeld.big_model', DOWNLOADER_MARKER]
+    if manifest_url:
+      command += ['--manifest-url', manifest_url]
+    command += ['--network-wait-seconds', '60']
     with open(DOWNLOAD_LOG, 'ab') as log:
       subprocess.Popen(
-        [sys.executable, '-m', 'openpilot.selfdrive.modeld.big_model',
-         DOWNLOADER_MARKER, '--network-wait-seconds', '60'],
-        cwd=BASEDIR, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+        command, cwd=BASEDIR, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
         env=env, start_new_session=True,
       )
     return True
@@ -331,6 +360,15 @@ def _align_with_reviewed_catalog() -> None:
   """
   try:
     from openpilot.common import big_model_catalog
+    from openpilot.selfdrive.modeld.big_model_status import read_big_model_status
+    # A pick made here is already downloading while the boot is still pinned to the
+    # old model. Re-aligning during that transfer would flip the page back to the
+    # old model, hiding the progress bar on the card the user just selected.
+    status = read_big_model_status(model_cache_dir()) or {}
+    transfer_sha = status.get('sha256')
+    if (status.get('state') in ('downloading', 'verifying') and transfer_sha
+        and transfer_sha != model_catalog.selected_sha()):
+      return
     key = big_model_catalog.effective_id()
     sha = big_model_catalog.catalog()[key]['egpu']['sha256']
     if model_catalog.selected_sha() == sha or _active_sha() != sha:
@@ -448,7 +486,7 @@ async def api_select(request: web.Request) -> web.Response:
   # Drive the download from the picker itself: the boot downloader's first attempt can run
   # before DNS is up, and a deferred fetch stayed invisible until the next boot.
   pending = _download_pending(sha)
-  started = start_model_download() if pending else False
+  started = start_model_download(_manifest_url(sha)) if pending else False
   # Rebooting while the artifact is still missing would only abort the transfer, so it waits
   # for the download; the page shows the progress and offers the restart afterwards.
   reboot = bool(body.get('reboot')) and not pending
@@ -538,7 +576,7 @@ async def api_source(request: web.Request) -> web.Response:
   # Changing the delivery is the same promise as picking a model: fetch whatever that pin
   # still needs (a pinned precompiled package, typically) without waiting for a reboot.
   pending = _download_pending(model_catalog.selected_sha())
-  started = start_model_download() if pending else False
+  started = start_model_download(_manifest_url(model_catalog.selected_sha())) if pending else False
   return web.json_response({'ok': True, 'source': source,
                             'download_started': started, 'download_pending': pending})
 
@@ -569,7 +607,7 @@ async def api_precompiled_retry(request: web.Request) -> web.Response:
     marker.unlink(missing_ok=True)
   except OSError as exc:
     return web.json_response({'ok': False, 'error': str(exc)}, status=500)
-  started = start_model_download()
+  started = start_model_download(_manifest_url(sha))
   installed = bool(_precompiled_state(sha)['installed'])
   return web.json_response({'ok': True, 'sha256': sha, 'cleared': cleared,
                             'download_started': started, 'reboot_required': installed})

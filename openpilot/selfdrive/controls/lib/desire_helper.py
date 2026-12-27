@@ -735,8 +735,9 @@ class DesireHelper:
             side_clear_without_line = (side.lane_available or side.edge_available) and \
                                       (not side.side_object_detected) and (not bsd_active)
             atc_driver_confirm = atc_lane_change_requested and driver_enabled
-            atc_geometry_release = atc_lane_change_only and auto_lane_change_trigger
-            atc_line_release = (atc_driver_confirm or atc_geometry_release) and side_clear_without_line
+            # 禁止纯自动 ATC 仅凭几何触发自动绕过实线（避免导航转弯/切高速时越实线变道）；
+            # 仅保留驾驶员主动打灯确认（atc_driver_confirm）或手动给扭矩 override（torque_applied）放行。
+            atc_line_release = atc_driver_confirm and side_clear_without_line
 
             # Arm automatic ATC only after this side has actually become the last lane.
             # Keep it latched so a newly appearing lane can start the maneuver later.
