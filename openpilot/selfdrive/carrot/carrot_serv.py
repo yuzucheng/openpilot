@@ -1111,6 +1111,17 @@ class CarrotServ:
       self._clear_carrot_navi_traffic()
       return
 
+    now_mono = time.monotonic()
+    recv_ns = getattr(traffic, "received_mono_ns", 0) or 0
+    if recv_ns > 0:
+      age_s = now_mono - recv_ns * 1e-9
+      if age_s > 10.0:
+        self._clear_carrot_navi_traffic()
+        return
+      ts = recv_ns * 1e-9
+    else:
+      ts = now_mono
+
     params_memory = getattr(self, "params_memory", None)
     if params_memory is None:
       return
@@ -1119,7 +1130,7 @@ class CarrotServ:
       "lamp": traffic.lamp,
       "remain": traffic.remain_sec,
       "source": traffic.source,
-      "ts": time.monotonic(),
+      "ts": ts,
     }
     try:
       params_memory.put_nonblocking("TrafficLight", json.dumps(value))
@@ -1673,7 +1684,7 @@ class CarrotServ:
       instruction.distanceRemaining = self.nGoPosDist
       instruction.timeRemaining = self.nGoPosTime
       instruction.speedLimit = self.nRoadLimitSpeed / 3.6 if self.nRoadLimitSpeed > 0 else 0
-      instruction.maneuverDistance = float(self.nTBTDist)
+      instruction.maneuverDistance = float(self.xDistToTurn if self.xDistToTurn > 0 else self.nTBTDist)
       instruction.maneuverSecondaryText = self.szNearDirName
       if self.szFarDirName and len(self.szFarDirName):
         instruction.maneuverSecondaryText += "[{}]".format(self.szFarDirName)
@@ -1697,9 +1708,9 @@ class CarrotServ:
         maneuver['type'] = navType
         maneuver['modifier'] = navModifier
         maneuvers.append(maneuver)
-        if self.nTBTDistNext >= self.nTBTDist:
+        if self.nTBTTurnTypeNext >= 0 and self.xDistToTurnNext > self.xDistToTurn:
           maneuver = {}
-          maneuver['distance'] = float(self.nTBTDistNext)
+          maneuver['distance'] = float(self.xDistToTurnNext)
           maneuver['type'] = navTypeNext
           maneuver['modifier'] = navModifierNext
           maneuvers.append(maneuver)
