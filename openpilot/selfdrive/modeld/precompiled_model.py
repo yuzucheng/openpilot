@@ -180,13 +180,13 @@ def gpu_transport_failure(detail: str) -> bool:
 
 def gpu_usb_link_failure(detail: str, manifest: dict) -> bool:
   """Decode the verified USB runtime's latched link error, not arbitrary AMD faults."""
-  # This runtime binds AMD.error_state to the USB link's error word. -1 is
-  # libusb I/O failure or a short transfer; +1 is LIBUSB_TRANSFER_ERROR from
-  # usb_reap copying the asynchronous transfer status, not a model prediction.
-  # Other runtime versions/codes need their own source verification first.
+  # This runtime binds AMD.error_state to the USB link's error word:
+  # -1 = LIBUSB_ERROR_IO (or short transfer), +1 = LIBUSB_TRANSFER_ERROR,
+  # -4 = LIBUSB_ERROR_NO_DEVICE (USB unplug / power drop), -9 = LIBUSB_ERROR_PIPE.
+  # None of these indicate corrupted model weights and must not blacklist the artifact.
   runtime = manifest.get('runtime')
   return (isinstance(runtime, dict) and runtime.get('sha256') in VERIFIED_USB_RUNTIMES and
-          re.search(r'^(?:RuntimeError: )?AMD(?::[0-9]+)? failed with -?1\Z', detail.rstrip(), re.MULTILINE) is not None)
+          re.search(r'^(?:RuntimeError: )?AMD(?::[0-9]+)? failed with (?:-?[1]|-4|-9)\Z', detail.rstrip(), re.MULTILINE) is not None)
 
 
 def gpu_restart_failure(detail: str, manifest: dict) -> bool:
