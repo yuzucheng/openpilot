@@ -216,10 +216,18 @@ class WifiManager:
       self._init_connections()
       if Params is not None and self._tethering_ssid not in self._connections:
         self._add_tethering_connection()
+        self._init_connections()
 
       self._init_wifi_state()
 
       self._tethering_password = self._get_tethering_password()
+      if Params is not None:
+        try:
+          if Params().get_int("HotspotOnBoot") > 0 and not self.is_tethering_active():
+            cloudlog.info("HotspotOnBoot enabled: activating tethering")
+            self.set_tethering_active(True)
+        except Exception:
+          cloudlog.exception("HotspotOnBoot activation failed")
       cloudlog.debug("WifiManager initialized")
 
     threading.Thread(target=worker, daemon=True).start()

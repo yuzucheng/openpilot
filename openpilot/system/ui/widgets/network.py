@@ -120,6 +120,14 @@ class AdvancedNetworkSettings(Widget):
     self._tethering_password_action = ButtonAction(lambda: tr("EDIT"))
     tethering_password_btn = ListItem(lambda: tr("Tethering Password"), action_item=self._tethering_password_action, callback=self._edit_tethering_password)
 
+    # Hotspot on boot toggle
+    hotspot_on_boot = bool(self._params.get_int("HotspotOnBoot"))
+    self._hotspot_on_boot_action = ToggleAction(initial_state=hotspot_on_boot)
+    hotspot_on_boot_btn = ListItem(lambda: tr("Hotspot on Boot"),
+                                   description=lambda: tr("Automatically enable Wi-Fi tethering on boot"),
+                                   action_item=self._hotspot_on_boot_action,
+                                   callback=self._toggle_hotspot_on_boot)
+
     # Roaming toggle
     roaming_enabled = self._params.get_bool("GsmRoaming")
     self._roaming_action = ToggleAction(initial_state=roaming_enabled)
@@ -144,6 +152,7 @@ class AdvancedNetworkSettings(Widget):
     items: list[Widget] = [
       tethering_btn,
       tethering_password_btn,
+      hotspot_on_boot_btn,
       text_item(lambda: tr("IP Address"), lambda: self._wifi_manager.ipv4_address),
       self._roaming_btn,
       self._apn_btn,
@@ -158,6 +167,7 @@ class AdvancedNetworkSettings(Widget):
     self._tethering_action.set_enabled(True)
     self._tethering_action.set_state(self._wifi_manager.is_tethering_active())
     self._tethering_password_action.set_enabled(True)
+    self._hotspot_on_boot_action.set_state(bool(self._params.get_int("HotspotOnBoot")))
 
     if self._wifi_manager.is_tethering_active() or self._wifi_manager.ipv4_address == "":
       self._wifi_metered_action.set_enabled(False)
@@ -173,6 +183,9 @@ class AdvancedNetworkSettings(Widget):
     if checked:
       self._wifi_metered_action.set_enabled(False)
     self._wifi_manager.set_tethering_active(checked)
+
+  def _toggle_hotspot_on_boot(self):
+    self._params.put_int("HotspotOnBoot", 1 if self._hotspot_on_boot_action.get_state() else 0)
 
   def _toggle_roaming(self):
     self._params.put_bool("GsmRoaming", self._roaming_action.get_state())

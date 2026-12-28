@@ -486,6 +486,14 @@ msgstr "启用 SSH"
 msgid "Enable Tethering"
 msgstr "启用网络共享"
 
+#: openpilot/system/ui/widgets/network.py
+msgid "Hotspot on Boot"
+msgstr "开机自动开启热点"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "Automatically enable Wi-Fi tethering on boot"
+msgstr "开机后自动开启 Wi-Fi 热点共享"
+
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Enable driver monitoring even when openpilot is not engaged."
 msgstr "即使未启用 openpilot 也启用驾驶员监控。"
