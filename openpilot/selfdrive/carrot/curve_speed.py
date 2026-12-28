@@ -84,9 +84,17 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
       continue
     found_valid = True
     curve = float(np.median(curvature[neighbourhood]))
-    if abs(curve) < MIN_CURVE_CURVATURE:
+    abs_curve = abs(curve)
+    # Soft fade-in between R=500m (0.0020) and R=333m (0.0030) to avoid hard step braking
+    # on gentle highway bends around MIN_CURVE_CURVATURE (R=400m).
+    fade_low = max(1e-4, MIN_CURVE_CURVATURE - 0.0005)
+    fade_high = MIN_CURVE_CURVATURE + 0.0005
+    if abs_curve <= fade_low:
       continue
-    curve_ms = max(floor_ms, math.sqrt(lateral_budget / abs(curve)))
+    eff_curve = abs_curve if abs_curve >= fade_high else abs_curve * ((abs_curve - fade_low) / (fade_high - fade_low))
+    if eff_curve <= 1e-6:
+      continue
+    curve_ms = max(floor_ms, math.sqrt(lateral_budget / eff_curve))
     braking_distance = max(0.0, distance[i] - response_distance)
     approach_ms = math.sqrt(curve_ms**2 + 2.0 * APPROACH_DECEL * braking_distance)
     approach_kph = min(NO_LIMIT_KPH, approach_ms * 3.6 / ratio)

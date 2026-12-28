@@ -628,7 +628,11 @@ class CarrotServ:
 
     # Vehicle speed-camera modes must not change the existing accelerator
     # override behavior for road limits, curves, or other navigation sources.
-    if source != self.source_last:
+    # Curve/turn sources share gas_override_speed so switching between vturn/route/atc mid-curve
+    # does not drop the driver's accelerator override and trigger sudden re-braking.
+    curve_override_group = ("vturn", "route", "hda_curve", "hda_ramp", "atc", "atc2")
+    same_curve_group = (source in curve_override_group and self.source_last in curve_override_group)
+    if source != self.source_last and not same_curve_group:
       self.gas_override_speed = 0
       self.gas_pressed_state = CS.gasPressed
 

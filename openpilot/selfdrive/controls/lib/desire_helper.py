@@ -736,8 +736,8 @@ class DesireHelper:
                                       (not side.side_object_detected) and (not bsd_active)
             atc_driver_confirm = atc_lane_change_requested and driver_enabled
             # 禁止纯自动 ATC 仅凭几何触发自动绕过实线（避免导航转弯/切高速时越实线变道）；
-            # 仅保留驾驶员主动打灯确认（atc_driver_confirm）或手动给扭矩 override（torque_applied）放行。
-            atc_line_release = atc_driver_confirm and side_clear_without_line
+            # 仅在 LaneLineCheck >= 2 且驾驶员主动打灯确认（atc_driver_confirm）时允许放行。
+            atc_line_release = (self.laneLineCheck >= 2) and atc_driver_confirm and side_clear_without_line
 
             # Arm automatic ATC only after this side has actually become the last lane.
             # Keep it latched so a newly appearing lane can start the maneuver later.
@@ -760,7 +760,8 @@ class DesireHelper:
               block_released_auto = block_released and (driver_enabled or self.auto_lane_change_enable) and \
                                     not atc_lane_change_retry_line_blocked
               start_gate = (side.lane_change_available_geom and self.lane_change_delay == 0) or \
-                           side.lane_line_info_edge_detect or solid_line_blocked or block_released_auto or atc_line_release
+                           side.lane_line_info_edge_detect or solid_line_blocked or block_released_auto or \
+                           (atc_line_release and (self.lane_change_delay == 0 or torque_applied))
               # Only automatic Tesla requests wait for their own echoed, physically confirmed lamp session.
               signal_ready = (not self.tesla_auto_signals or driver_enabled or
                               (self.auto_signal_request_id != 0 and
@@ -768,7 +769,10 @@ class DesireHelper:
               can_start = False
               if start_gate and not lever_undecided and signal_ready:
                 if solid_line_blocked:
-                  if atc_line_release or (torque_applied and not (bsd_active and block_lanechange_bsd)):
+                  need_torque = self.laneChangeNeedTorque > 0 or self.next_lane_change
+                  if (atc_line_release and (not need_torque or torque_applied) and
+                      (self.lane_change_delay == 0 or torque_applied)) or \
+                     (torque_applied and not (bsd_active and block_lanechange_bsd)):
                     can_start = True
                 elif bsd_active:
                   if torque_applied and (not block_lanechange_bsd):

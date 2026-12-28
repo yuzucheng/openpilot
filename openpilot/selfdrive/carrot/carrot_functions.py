@@ -286,7 +286,12 @@ class CarrotPlanner:
     # back here would add the same margin on every planner cycle.
     previous_extra = self._tf_decel_extra
     previous_base = tf_target - previous_extra if self._tf_decel_base is None else self._tf_decel_base
-    self._tf_decel_base = max(tf_target, previous_base) if a_ego <= -0.2 else tf_target
+    if a_ego <= -0.2:
+      self._tf_decel_base = max(tf_target, previous_base)
+    else:
+      # Release the held deceleration baseline smoothly so ending braking does not
+      # abruptly shrink the target gap and cause a surge forward.
+      self._tf_decel_base = max(tf_target, previous_base - 0.20 * DT_MDL)
     requested_extra = float(np.interp(a_ego, [-2.5, -1.0, -0.3, 0.0], [0.50, 0.25, 0.06, 0.0])) * self.tFollowDecelBoost
     # Add braking margin promptly; release only the extra margin progressively
     # so its removal does not suddenly invite acceleration to a shorter gap.
@@ -402,7 +407,8 @@ class CarrotPlanner:
     self.stopSignCount = self.stopSignCount + 1 if stopSign else 0
     self.startSignCount = self.startSignCount + 1 if startSign and not stopSign else 0
 
-    if self.stopSignCount * DT_MDL > 0.0:
+    # Require 3 consecutive frames (150ms) to trigger visual red-light stop, avoiding single-frame phantom brakes.
+    if self.stopSignCount >= 3:
       self.trafficState = TrafficState.red
     elif self.startSignCount * DT_MDL > 0.2:
       self.trafficState = TrafficState.green

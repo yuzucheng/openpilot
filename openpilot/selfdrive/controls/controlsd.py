@@ -197,10 +197,20 @@ class Controls:
     # Steering PID loop and lateral MPC
     lat_plan = self.sm['lateralPlan']
     curve_speed_abs = abs(self.sm['carrotMan'].vTurnSpeed)
-    self.lanefull_mode_enabled = (lat_plan.useLaneLines and curve_speed_abs > self.params.get_int("UseLaneLineCurveSpeed"))
+    if self.sm.frame % 20 == 0 or not hasattr(self, '_cached_use_lane_line_curve_speed'):
+      self._cached_use_lane_line_curve_speed = self.params.get_int("UseLaneLineCurveSpeed")
+      self._cached_lat_smooth_seconds = self.params.get_float("LatSmoothSec") * 0.01
+      self._cached_steer_actuator_delay = self.params.get_float("SteerActuatorDelay") * 0.01
+    curve_thresh = self._cached_use_lane_line_curve_speed
+    if not lat_plan.useLaneLines:
+      self.lanefull_mode_enabled = False
+    elif self.lanefull_mode_enabled:
+      self.lanefull_mode_enabled = curve_speed_abs > max(0, curve_thresh - 3)
+    else:
+      self.lanefull_mode_enabled = curve_speed_abs > (curve_thresh + 3 if curve_thresh > 0 else 0)
     if CC.latActive and len(lat_plan.curvatures) > 0 and (lat_plan.useLaneLines if self.is_vw_meb else self.lanefull_mode_enabled):
-      lat_smooth_seconds = self.params.get_float("LatSmoothSec") * 0.01
-      steer_actuator_delay = self.params.get_float("SteerActuatorDelay") * 0.01
+      lat_smooth_seconds = self._cached_lat_smooth_seconds
+      steer_actuator_delay = self._cached_steer_actuator_delay
       if steer_actuator_delay == 0.0:
         steer_actuator_delay = self.sm['liveDelay'].lateralDelay
     
