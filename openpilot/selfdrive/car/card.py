@@ -245,8 +245,11 @@ class Car:
     cp, state = self.CP, self.CI.CS
     ev = structs.CarState.ButtonEvent
     prior = bool(cs.buttonEvents)
-    if cp.brand == 'hyundai' and (state.main_buttons[-1] or state.cruise_buttons[-1]):
-      prior = True
+    if cp.brand == 'hyundai':
+      mb = getattr(state, 'main_buttons', None)
+      cb = getattr(state, 'cruise_buttons', None)
+      if (mb and mb[-1]) or (cb and cb[-1]):
+        prior = True
     cc = self.sm['carControl']
     cc_fresh = (self.sm.valid['carControl'] and self.sm.alive['carControl'] and
                 0 <= now - self.sm.logMonoTime['carControl'] * 1e-9 < 0.3)
@@ -271,6 +274,7 @@ class Car:
     msg = get_carrot_man(self.sm)
     if msg is None:
       self.carrot_button_synced = False
+      self.carrot_button_ids.clear()
       return
     if not self.sm.updated['carrotMan']:
       return

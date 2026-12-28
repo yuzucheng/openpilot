@@ -791,7 +791,7 @@ class CarrotPlanner:
     elif self.actual_stop_distance > 0:  # e2eStop 또는 e2eStopped 상태
       stop_model_x = 0.0
 
-    stopping_active = self.xState not in [XState.e2eStop, XState.e2eStopped]
+    stopping_active = self.xState in [XState.e2eStop, XState.e2eStopped]
     if not stopping_active:
       self._stop_x_rl = stop_model_x_raw
 

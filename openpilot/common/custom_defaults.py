@@ -188,8 +188,8 @@ def detect_car_profile(params: Any) -> str | None:
     cp_bytes = None
   if cp_bytes:
     try:
-      from openpilot.cereal import log
-      with log.CarParams.from_bytes(cp_bytes) as cp:
+      from openpilot.cereal import car
+      with car.CarParams.from_bytes(cp_bytes) as cp:
         profile = _match_profile(str(cp.carFingerprint))
         if profile is not None:
           return profile

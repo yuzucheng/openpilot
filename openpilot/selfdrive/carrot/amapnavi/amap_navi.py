@@ -121,11 +121,12 @@ class AmapNaviServ:
                                   message_provider=self.builder.build,
                                   message_builder=self.builder)
 
-    # 去抖（延时释放）
-    self.corner_counters = {c: OccupancyCounter(hold_s=1.0, dt=DT_BROADCAST) for c in CORNERS}
+    # 去抖（延时释放）：_data_deal_thread 运行在 DATA_HZ (20Hz)，dt 必须与主循环一致
+    dt_data = 1.0 / DATA_HZ
+    self.corner_counters = {c: OccupancyCounter(hold_s=1.0, dt=dt_data) for c in CORNERS}
     self.solid_counters = {
-      'left': OccupancyCounter(hold_s=1.0, dt=DT_BROADCAST),
-      'right': OccupancyCounter(hold_s=1.0, dt=DT_BROADCAST),
+      'left': OccupancyCounter(hold_s=1.0, dt=dt_data),
+      'right': OccupancyCounter(hold_s=1.0, dt=dt_data),
     }
     self.blind_mask = {c: False for c in CORNERS}
 
@@ -426,10 +427,11 @@ class AmapNaviServ:
 
   # ------------------------------------------------------------------ 评估
   def solid_line_blind(self):
-    """实线阻止变道（去抖后写入共享状态）。"""
+    """实线阻止变道（去抖后写入共享状态）；通道离线或线型无效时自动清零。"""
     shared = self.shared_data
-    left = self.solid_counters['left'].update(shared.left_lane >= 1)
-    right = self.solid_counters['right'].update(shared.right_lane >= 1)
+    line_valid = self.transport.lane_online and bool(shared.lane_publish_valid)
+    left = self.solid_counters['left'].update(line_valid and shared.left_lane >= 1)
+    right = self.solid_counters['right'].update(line_valid and shared.right_lane >= 1)
     shared.left_lane_blind = left
     shared.right_lane_blind = right
 

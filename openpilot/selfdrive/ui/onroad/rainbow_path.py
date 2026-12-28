@@ -149,13 +149,18 @@ class RainbowPathDynamics:
     self.has_close_lead: bool = False
 
   def update(self, tel: RainbowTelemetry, dt: float) -> str:
-    dt = _clamp(float(dt), 0.005, 0.15)
+    dt = _clamp(float(dt) if math.isfinite(dt) else 0.05, 0.005, 0.15)
     self.pulse_t += dt
 
-    eff_accel = tel.a_ego * 0.65 + tel.plan_accel * 0.35
+    a_ego = tel.a_ego if math.isfinite(tel.a_ego) else 0.0
+    plan_accel = tel.plan_accel if math.isfinite(tel.plan_accel) else 0.0
+    far_plan_accel = tel.far_plan_accel if math.isfinite(tel.far_plan_accel) else 0.0
+    v_ego = tel.v_ego if math.isfinite(tel.v_ego) else 0.0
+
+    eff_accel = a_ego * 0.65 + plan_accel * 0.35
     k_a = 1.0 - math.exp(-8.5 * dt)
     self.accel = _lerp(self.accel, eff_accel, k_a)
-    self.far_accel = _lerp(self.far_accel, tel.far_plan_accel, 1.0 - math.exp(-6.0 * dt))
+    self.far_accel = _lerp(self.far_accel, far_plan_accel, 1.0 - math.exp(-6.0 * dt))
 
     engaged = bool(tel.enabled or tel.lat_active or tel.long_active)
     long_on = bool(tel.long_active or (tel.enabled and not (tel.lat_active and not tel.long_active)))
@@ -166,7 +171,7 @@ class RainbowPathDynamics:
     hold_on = bool(
       tel.brake_hold
       or tel.soft_hold
-      or (long_on and tel.v_ego < 0.65 and (brake_on or signal_stop))
+      or (long_on and v_ego < 0.65 and (brake_on or signal_stop))
     )
 
     self.gas_pressed = bool(tel.gas_pressed)
@@ -235,7 +240,7 @@ class RainbowPathDynamics:
       self.flow_dir = 0.0
 
     self.hue_phase = (self.hue_phase + dt * (90.0 * self.flow_dir)) % 360.0
-    self.chev_phase += dt * (5.2 * self.flow_dir)
+    self.chev_phase = (self.chev_phase + dt * (5.2 * self.flow_dir)) % 4.10
     return next_mode
 
   def width_scale(self) -> float:

@@ -15,10 +15,10 @@ from typing import Any
 TELEMETRY_PATH = Path('/dev/shm/carrot-egpu-telemetry.json')
 SCHEMA_VERSION = 1
 POLL_INTERVAL_S = 2.0
-SLOW_POLL_INTERVAL_S = 10.0
+SLOW_POLL_INTERVAL_S = 6.0
 SLOW_READ_THRESHOLD_MS = 25.0
 MAX_CONSECUTIVE_SMU_ERRORS = 3
-STALE_SECONDS = 8.0
+STALE_SECONDS = 12.0
 UI_CACHE_TTL_S = 0.5
 
 _ui_cache: dict[str, Any] = {'at': -1e9, 'data': None}
@@ -173,6 +173,7 @@ class EgpuTelemetryReporter:
     payload: dict[str, Any] = {
       'schema_version': SCHEMA_VERSION,
       'updated': time.time(),
+      'updated_mono': time.monotonic(),
       'gpu_arch': self.gpu_arch,
       'smu_ok': self._smu_enabled and bool(self._last_smu_data),
       **self._last_smu_data,
@@ -183,7 +184,7 @@ class EgpuTelemetryReporter:
       payload['read_ms'] = read_ms
 
     try:
-      tmp = self.path.with_suffix('.tmp')
+      tmp = self.path.with_suffix(f'.tmp.{os.getpid()}')
       tmp.write_text(json.dumps(payload, separators=(',', ':')), encoding='utf-8')
       os.replace(tmp, self.path)
     except OSError:
@@ -200,7 +201,11 @@ def read_egpu_telemetry(path: Path = TELEMETRY_PATH, *, use_cache: bool = True) 
   try:
     raw = json.loads(path.read_text(encoding='utf-8'))
     if isinstance(raw, dict) and raw.get('schema_version') == SCHEMA_VERSION:
-      age = max(0.0, time.time() - float(raw.get('updated') or 0.0))
+      mono_ts = raw.get('updated_mono')
+      if isinstance(mono_ts, (int, float)) and mono_ts <= now + 1.0:
+        age = max(0.0, now - float(mono_ts))
+      else:
+        age = max(0.0, time.time() - float(raw.get('updated') or 0.0))
       if age <= STALE_SECONDS:
         result = {**raw, 'age': round(age, 1)}
   except (OSError, ValueError, TypeError):

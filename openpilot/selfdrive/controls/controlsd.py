@@ -188,7 +188,7 @@ class Controls:
     t_since_plan = (self.sm.frame - self.sm.recv_frame['longitudinalPlan']) * DT_CTRL
     accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'])
     # 坡度前馈：车端按平地标定执行加速度请求，下坡会少给 g·sin(theta)，在这里补回来
-    accel = self.braking_assist.apply(accel, CS, CC.longActive, pid_accel_limits[0])
+    accel = self.braking_assist.apply(accel, CS, CC.longActive, pid_accel_limits[0], pid_accel_limits[1])
     actuators.longControlState = self.LoC.long_control_state
     actuators.accel = float(accel)
     actuators.aTarget = float(aTarget)
@@ -261,6 +261,12 @@ class Controls:
         # infiniteCable2와 동일: 여기선 clip 안 함. 실제 한계는 carcontroller apply_std_curvature_limits
         # (rate+평균+0.195) 와 panda(0.195)가 bound. 곡률은 물리적으로 bounded(~±0.2)라 NaN검사만으로 충분.
         actuators.curvature = float(output_curvature)
+
+    # Orientation and angle rates must be populated before LaC.update() so NNFF pitch compensation
+    # and non-steering-angle curvature feedback receive live calibrated pose values.
+    if self.calibrated_pose is not None:
+      CC.orientationNED = self.calibrated_pose.orientation.xyz.tolist()
+      CC.angularVelocity = self.calibrated_pose.angular_velocity.xyz.tolist()
 
     # 주의: MEB는 위 곡률 PID가 실제 조향을 만들고, 아래 LaC(LatControlAngle)와 lac_log는
     # 파이프라인 형식 유지를 위한 더미임 (로그의 angleState는 실제 제어 상태가 아님).

@@ -278,7 +278,7 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
 
   lane = _get(data, "laneCurrent")
   lane_present, _ = _meta(lane)
-  road_category = _int(lane, "roadCategory") if lane_present else None
+  road_category = _int(lane, "roadCategory") if (lane_present and bool(_get(lane, "roadCategoryValid"))) else None
 
   return CarrotNaviControl(
     session_id=_text(data, "sessionId"),

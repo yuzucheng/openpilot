@@ -81,7 +81,7 @@ def get_lat_smooth_seconds_dynamic(model_output: dict[str, np.ndarray],
     return 0.0, 0.0, 0.0
 
   try:
-    y_std_1s = float(model_output['plan_stds'][0, 10, Plan.POSITION, 1])
+    y_std_1s = float(model_output['plan_stds'][0, 10, Plan.POSITION][1])
   except Exception:
     y_std_1s = 0.0
 
@@ -531,15 +531,16 @@ def main(demo=False):
       model_output = model.run(bufs, transforms, inputs, prepare_only)
       if model_output is not None and model.usbgpu and 'plan_stds' in model_output:
         plan_stds = model_output['plan_stds']
-        if plan_stds.ndim == 3 and plan_stds.shape[1] > 10:
+        if plan_stds.ndim == 3 and plan_stds.shape[0] > 0 and plan_stds.shape[1] > 10:
           y_std_check = float(plan_stds[0, 10, Plan.POSITION][1])
-          if y_std_check < 0.0005:
+          if not np.isfinite(y_std_check) or y_std_check < 0.0005:
             egpu_collapse_frames += 1
             if egpu_collapse_frames >= 10:
               raise RuntimeError(f"eGPU model output collapsed (y_std_1s={y_std_check:.6f} for {egpu_collapse_frames} frames)")
           else:
             egpu_collapse_frames = 0
     except Exception as exc:
+      egpu_collapse_frames = 0
       if not params.get_bool("UsbGpuActive") or small_model is None:
         raise
       cloudlog.exception("eGPU model failed, falling back to internal GPU")
@@ -710,6 +711,7 @@ def main(demo=False):
           params.put_bool('UsbGpuLoading', True)
           usbgpu_startup_pending = True
           run_count = 0
+          egpu_collapse_frames = 0
           cloudlog.warning('eGPU recovered; selected at the Jetlink transition gate')
       except Exception:
         cloudlog.exception('eGPU recovery disabled; retaining internal model')

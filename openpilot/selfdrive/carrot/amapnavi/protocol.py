@@ -318,10 +318,10 @@ class PacketHandler:
       if (now - times[f]) > 1.0 and values[f] is not None:
         values[f] = None
 
-    # 2 秒内没有盲区数据更新则清空
+    # 2 秒内没有盲区数据更新则清空（仅在当前包未携带该字段即 is None 时按旧时间过期）
     for key in lidar_blind:
       t = old_info.get(f"lidar_{key}_time", now)
-      if (now - t) > 2.0 and lidar_blind[key] is not None:
+      if (now - t) > 2.0 and lidar_blind[key] is None:
         lidar_blind[key] = False
 
     info = {
@@ -343,9 +343,9 @@ class PacketHandler:
                          left_blind, right_blind, camera_data):
     l_time = old_info.get("l_blindspot_time", now)
     r_time = old_info.get("r_blindspot_time", now)
-    if (now - l_time) > 2.0 and left_blind is not None:
+    if (now - l_time) > 2.0 and left_blind is None:
       left_blind = False
-    if (now - r_time) > 2.0 and right_blind is not None:
+    if (now - r_time) > 2.0 and right_blind is None:
       right_blind = False
     return {
       "port": int(json_obj.get("port", 4210)),

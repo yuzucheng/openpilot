@@ -194,11 +194,9 @@ class UdpTransport:
                 if "right_lane" in json_obj:
                   self.shared_data.right_lane = max(0, int(json_obj.get("right_lane")))
                 # 临匝道"临时屏蔽激光来源"：App 与实线放宽同条件下发(见 calcLidarSuppress)。
-                #   缺省字段 = 不屏蔽(旧版 App 兼容)；不发 0 即恢复。
-                if "sup_lidar_l" in json_obj:
-                  self.shared_data.suppress_lidar_l = int(json_obj.get("sup_lidar_l")) != 0
-                if "sup_lidar_r" in json_obj:
-                  self.shared_data.suppress_lidar_r = int(json_obj.get("sup_lidar_r")) != 0
+                #   缺省字段 = 不屏蔽(旧版 App 兼容)；缺省或发 0 均立刻恢复。
+                self.shared_data.suppress_lidar_l = int(json_obj.get("sup_lidar_l", 0)) != 0
+                self.shared_data.suppress_lidar_r = int(json_obj.get("sup_lidar_r", 0)) != 0
                 # App 侧线型判据是否有效(检测开关是否开着 / 检测是否停摆)
                 #   心跳会让通道一直在线，没有这个字段就无法区分"在线"与"有判据"
                 if "lane_valid" in json_obj:

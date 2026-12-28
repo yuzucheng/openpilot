@@ -27,7 +27,7 @@ class GPSSources:
         (latitude == 0 and longitude == 0) or stamp <= 0 or not 0 <= speed <= 90):
       self.remove(source)
       return
-    heading = heading if heading is not None and math.isfinite(heading) and 0 <= heading < 360 else None
+    heading = (heading % 360.0) if heading is not None and math.isfinite(heading) and 0 <= heading <= 360 else None
     self.fixes[source] = Fix(latitude, longitude, heading, speed, stamp)
 
   def select(self, now):

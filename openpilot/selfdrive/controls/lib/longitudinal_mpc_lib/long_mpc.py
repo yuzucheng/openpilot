@@ -461,9 +461,8 @@ class LongitudinalMpc:
       #self.params[:,5] = LEAD_DANGER_FACTOR
       # Fake an obstacle for cruise, this ensures smooth acceleration to set speed
       # when the leads are no factor.
-      v_lower = v_ego + (T_IDXS * self.cruise_min_a * 1.05)
-      # TODO does this make sense when max_a is negative?
-      v_upper = v_ego + (T_IDXS * self.max_a * 1.05)
+      v_lower = np.maximum(0.0, v_ego + (T_IDXS * self.cruise_min_a * 1.05))
+      v_upper = np.maximum(v_lower, np.maximum(0.0, v_ego + (T_IDXS * self.max_a * 1.05)))
       v_cruise_clipped = np.clip(v_cruise * np.ones(N+1),
                                  v_lower,
                                  v_upper)
@@ -494,7 +493,7 @@ class LongitudinalMpc:
       self.source = SOURCES[np.argmin(x_obstacles[0])]
 
       if v_cruise == 0 and self.source == 'cruise':
-        self.params[:,0] = - carrot.autoNaviSpeedDecelRate
+        self.params[:,0] = min(-2.5, -carrot.autoNaviSpeedDecelRate)
       #elif self.source in ['cruise', 'e2e']:
       #  self.params[:,0] = - COMFORT_BRAKE
 

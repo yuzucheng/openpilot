@@ -200,6 +200,8 @@ class Hook:
       else:
         self.local.discard(e.slot)
       self.hold = now + .5
+    if self.local and now > self.hold + 2.0:
+      self.local.clear()
     try:
       if self.buffer is None:
         if now < self.retry or now < self.pause:
@@ -246,6 +248,8 @@ class Hook:
           data = self.sock.recv(128)
         except BlockingIOError:
           break
+        if len(data) != 17:
+          continue
         stamp, kind, x, y = struct.unpack('<dBff', data)
         if not 0 <= time.monotonic()-stamp <= .25:
           continue

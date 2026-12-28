@@ -156,6 +156,9 @@ class BrakingAssist:
     这里只放宽"允许范围"，不直接下发制动，所以斜坡本身不会造成顿挫；
     加速率限制是为了避免 MPC 可行域突变时让 aTarget 跳一下。
     """
+    self._count += 1
+    if self._count % 20 == 0:
+      self._load_params()
     target = A_CRUISE_MIN + self._lead_weight(radar_state, v_ego) * (A_CRUISE_MIN_FOLLOW - A_CRUISE_MIN)
     step = MIN_ACCEL_SLEW * max(dt, 1e-3)
     self.min_bound += min(max(target - self.min_bound, -step), step)
@@ -179,7 +182,7 @@ class BrakingAssist:
       # 松开油门/踩刹车/低速时放弃外推，慢慢回零
       self.grade -= self.grade * (1. - math.exp(-DT_CTRL / GRADE_DECAY_TAU))
 
-  def apply(self, accel: float, cs, long_active: bool, limit_min: float) -> float:
+  def apply(self, accel: float, cs, long_active: bool, limit_min: float, limit_max: float = float('inf')) -> float:
     """在下发 actuators.accel 之前调用：估计坡度并把它加回请求。"""
     self._count += 1
     if self._count % 100 == 0:
@@ -194,6 +197,8 @@ class BrakingAssist:
     out = float(accel) - compensation
     if math.isfinite(limit_min):
       out = max(limit_min, out)      # 不请求超出执行层能力的加速度
+    if math.isfinite(limit_max):
+      out = min(limit_max, out)
     self._sent = out
 
     if self._count % 50 == 0:

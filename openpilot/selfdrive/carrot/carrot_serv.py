@@ -1306,7 +1306,7 @@ class CarrotServ:
         self.carrotArg = "ROAD";
 
     if check_steer:
-      if 0 <= x_dist_to_turn < atc_start_dist and atc_type in ["fork left", "fork right"]:
+      if 0 <= x_dist_to_turn < atc_start_dist and atc_type in ["fork left", "fork right", "atc left", "atc right"]:
         if not self.atc_paused:
           steering_pressed = sm["carState"].steeringPressed
           steering_torque = sm["carState"].steeringTorque
@@ -1808,14 +1808,14 @@ class CarrotServ:
       #print(json)
       self.active_sdi_count = self.active_sdi_count_max
       ### roadLimitSpeed
-      nRoadLimitSpeed = int(json.get("nRoadLimitSpeed", 20))
+      nRoadLimitSpeed = int(json.get("nRoadLimitSpeed", 0))
       if nRoadLimitSpeed > 0:
         if nRoadLimitSpeed > 200:
           nRoadLimitSpeed = (nRoadLimitSpeed - 20) / 10
         if nRoadLimitSpeed > 130:
           nRoadLimitSpeed = 130  # 只允许到 130，130 及以下按实际限速
       else:
-        nRoadLimitSpeed = 30
+        nRoadLimitSpeed = 0
       #self.nRoadLimitSpeed = nRoadLimitSpeed
       if self.nRoadLimitSpeed != nRoadLimitSpeed:
         self.nRoadLimitSpeed_counter += 1
@@ -1839,7 +1839,7 @@ class CarrotServ:
       self.nSdiPlusBlockType = _i(json.get("nSdiPlusBlockType"), -1)
       self.nSdiPlusBlockSpeed = _i(json.get("nSdiPlusBlockSpeed"), 0)
       self.nSdiPlusBlockDist = _i(json.get("nSdiPlusBlockDist"), 0)
-      self.roadcate = _i(json.get("roadcate"), 0)
+      self.roadcate = _i(json.get("roadcate"), 8)
 
       ## GuidePoint
       self.nTBTDist = int(json.get("nTBTDist", 0))
@@ -1851,7 +1851,7 @@ class CarrotServ:
       self.nTBTNextRoadWidth = int(json.get("nTBTNextRoadWidth", 0))
       self.nTBTDistNext = int(json.get("nTBTDistNext", 0))
       self.nTBTTurnTypeNext = int(json.get("nTBTTurnTypeNext", -1))
-      self.szTBTMainTextNext = json.get("szTBTMainText", "")
+      self.szTBTMainTextNext = _s(json.get("szTBTMainTextNext"))
 
       self.nGoPosDist = int(json.get("nGoPosDist", 0))
       self.nGoPosTime = int(json.get("nGoPosTime", 0))
