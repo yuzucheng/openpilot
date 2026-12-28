@@ -1,4 +1,5 @@
 import atexit
+import os
 import threading
 import time
 import uuid
@@ -6,6 +7,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import IntEnum
+from pathlib import Path
 from typing import Any
 
 from jeepney import DBusAddress, new_method_call
@@ -34,6 +36,7 @@ except Exception:
 
 TETHERING_IP_ADDRESS = "192.168.43.1"
 DEFAULT_TETHERING_PASSWORD = "swagswagcomma"
+HOTSPOT_BOOT_MARKER = Path("/dev/shm/.hotspot_on_boot_done")
 SIGNAL_QUEUE_SIZE = 10
 SCAN_PERIOD_SECONDS = 5
 BACKGROUND_SCAN_PERIOD_SECONDS = 5
@@ -181,7 +184,7 @@ class WifiManager:
     self._ipv4_address: str = ""
     self._current_network_metered: MeteredType = MeteredType.UNKNOWN
     self._tethering_password: str = ""
-    self._ipv4_forward = False
+    self._ipv4_forward = True
 
     self._last_network_scan: float = 0.0
     self._callback_queue: list[Callable] = []
@@ -221,16 +224,73 @@ class WifiManager:
       self._init_wifi_state()
 
       self._tethering_password = self._get_tethering_password()
-      if Params is not None:
-        try:
-          if Params().get_int("HotspotOnBoot") > 0 and not self.is_tethering_active():
-            cloudlog.info("HotspotOnBoot enabled: activating tethering")
-            self.set_tethering_active(True)
-        except Exception:
-          cloudlog.exception("HotspotOnBoot activation failed")
+      self._maybe_activate_hotspot_on_boot()
       cloudlog.debug("WifiManager initialized")
 
     threading.Thread(target=worker, daemon=True).start()
+
+  def _maybe_activate_hotspot_on_boot(self):
+    """Reliably activate Wi-Fi tethering once per boot when HotspotOnBoot is enabled.
+
+    Waits briefly for NetworkManager / wlan0 and autoconnect to settle, then verifies
+    the hotspot connection is actually active with retries so early boot races or
+    NetworkManager's saved-Wi-Fi autoconnect do not silently override AP mode.
+    """
+    if Params is None or HOTSPOT_BOOT_MARKER.exists():
+      return
+    try:
+      if Params().get_int("HotspotOnBoot") <= 0:
+        return
+    except Exception:
+      cloudlog.exception("HotspotOnBoot param read failed")
+      return
+
+    def boot_worker():
+      try:
+        # Let NetworkManager finish bringing up wlan0 / initial autoconnect
+        for _ in range(5):
+          if self._exit:
+            return
+          time.sleep(1.0)
+
+        for attempt in range(1, 5):
+          if self._exit:
+            return
+          if Params().get_int("HotspotOnBoot") <= 0:
+            return
+
+          self._init_connections()
+          if self._tethering_ssid not in self._connections:
+            self._add_tethering_connection()
+            self._init_connections()
+
+          tether_path = self._connections.get(self._tethering_ssid)
+          active_path, _ = self._get_active_wifi_connection()
+          if tether_path and active_path == tether_path:
+            self._init_wifi_state(block=True)
+            cloudlog.info(f"HotspotOnBoot active on attempt {attempt} ({self._tethering_ssid})")
+            break
+
+          cloudlog.info(f"HotspotOnBoot activating tethering (attempt {attempt}/4): {self._tethering_ssid}")
+          self.activate_connection(self._tethering_ssid, block=True)
+          time.sleep(3.0)
+          self._init_wifi_state(block=True)
+
+          active_path, _ = self._get_active_wifi_connection()
+          if tether_path and active_path == tether_path:
+            cloudlog.info(f"HotspotOnBoot confirmed active on attempt {attempt}")
+            break
+        else:
+          cloudlog.warning("HotspotOnBoot failed to confirm active tethering after 4 attempts")
+
+        try:
+          HOTSPOT_BOOT_MARKER.write_text(str(os.getpid()))
+        except OSError:
+          pass
+      except Exception:
+        cloudlog.exception("HotspotOnBoot worker failed")
+
+    threading.Thread(target=boot_worker, name="hotspot-on-boot", daemon=True).start()
 
   def _init_wifi_state(self, block: bool = True):
     def worker():
