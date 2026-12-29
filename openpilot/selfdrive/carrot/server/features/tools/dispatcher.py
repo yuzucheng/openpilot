@@ -33,7 +33,13 @@ from openpilot.system.hardware import HARDWARE
 from ...config import PARAMS_BACKUP_PATH
 from ...services.auto_update import clear_recovered_git_ref_error
 from ...services.git_config import prepare_git_pull, repair_git_config
-from ...services.git_state import did_git_pull_update, write_git_pull_time
+from ...services.git_state import (
+  clear_git_rollback_target,
+  did_git_pull_update,
+  read_git_rollback_target,
+  write_git_pull_time,
+  write_git_rollback_target,
+)
 from ...services.git_status import clear_git_status_cache
 from ...services.params import HAS_PARAMS, Params, ParamKeyType, get_all_param_values_for_backup
 from . import jobs
@@ -320,9 +326,49 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
         clear_recovered_git_ref_error()
       if rc == 0 and did_git_pull_update(job.get("log") or ""):
         write_git_pull_time()
+      if rc == 0 and before_head and after_head and before_head != after_head:
+        write_git_rollback_target(before_head, after_head)
       update_summary = await _build_git_update_summary_async(repo_dir, before_head, after_head, job.get("log") or "") if rc == 0 else None
       result = jobs.result_from_log(job, rc, update_summary=update_summary, summary_key="git_result_pull_done") if update_summary else jobs.result_from_log(job, rc)
       jobs.finish(job, ok=rc == 0, result=result)
+      return
+
+    if action == "git_rollback":
+      rc_cur, cur_out = await jobs.capture_exec(["git", "rev-parse", "HEAD"], cwd=repo_dir, timeout=10)
+      current_head = cur_out.strip() if rc_cur == 0 else ""
+      saved_prev = read_git_rollback_target()
+      target_commit = ""
+      used_saved = False
+      if saved_prev and saved_prev != current_head:
+        rc_chk, chk_out = await jobs.capture_exec(["git", "rev-parse", "--verify", f"{saved_prev}^{{commit}}"], cwd=repo_dir, timeout=10)
+        if rc_chk == 0 and chk_out.strip():
+          target_commit = chk_out.strip()
+          used_saved = True
+      if not target_commit:
+        rc_par, par_out = await jobs.capture_exec(["git", "rev-parse", "--verify", "HEAD~1^{commit}"], cwd=repo_dir, timeout=10)
+        if rc_par == 0 and par_out.strip():
+          target_commit = par_out.strip()
+      if not target_commit:
+        err = "No previous commit available to roll back to"
+        jobs.finish(job, ok=False, result={"ok": False, "error": err}, error=err)
+        return
+
+      jobs.progress(job, message=f"git reset --hard {target_commit[:7]}", current=1, total=1)
+      jobs.append(job, f"$ git reset --hard {target_commit[:7]}\n")
+      rc = await jobs.stream_exec(job, ["git", "reset", "--hard", target_commit], cwd=repo_dir, timeout=120)
+      clear_git_status_cache()
+      short_info = target_commit[:7]
+      if rc == 0:
+        if used_saved:
+          clear_git_rollback_target()
+        rc_info, info_out = await jobs.capture_exec(["git", "log", "-1", "--format=%h %s", target_commit], cwd=repo_dir, timeout=10)
+        if rc_info == 0 and info_out.strip():
+          short_info = info_out.strip()
+      jobs.finish(
+        job,
+        ok=rc == 0,
+        result=jobs.result_from_log(job, rc, summary_key="git_result_rollback_done", summary_vars={"commit": short_info}),
+      )
       return
 
     if action == "git_sync":
@@ -918,11 +964,49 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
         clear_recovered_git_ref_error()
       if rc == 0 and did_git_pull_update(out):
         write_git_pull_time()
+      if rc == 0 and before_head and after_head and before_head != after_head:
+        write_git_rollback_target(before_head, after_head)
       update_summary = _build_git_update_summary_sync(REPO_DIR, before_head, after_head, out) if rc == 0 else None
       payload = {"ok": rc == 0, "rc": rc, "out": out, "summary_key": "git_result_pull_done"}
       if update_summary:
         payload["update_summary"] = update_summary
       return web.json_response(payload)
+
+    if action == "git_rollback":
+      rc_cur, cur_out = run(["git", "rev-parse", "HEAD"], cwd=REPO_DIR)
+      current_head = cur_out.strip() if rc_cur == 0 else ""
+      saved_prev = read_git_rollback_target()
+      target_commit = ""
+      used_saved = False
+      if saved_prev and saved_prev != current_head:
+        rc_chk, chk_out = run(["git", "rev-parse", "--verify", f"{saved_prev}^{{commit}}"], cwd=REPO_DIR)
+        if rc_chk == 0 and chk_out.strip():
+          target_commit = chk_out.strip()
+          used_saved = True
+      if not target_commit:
+        rc_par, par_out = run(["git", "rev-parse", "--verify", "HEAD~1^{commit}"], cwd=REPO_DIR)
+        if rc_par == 0 and par_out.strip():
+          target_commit = par_out.strip()
+      if not target_commit:
+        return web.json_response({"ok": False, "error": "No previous commit available to roll back to"}, status=400)
+
+      rc, out = run(["git", "reset", "--hard", target_commit], cwd=REPO_DIR)
+      clear_git_status_cache()
+      short_info = target_commit[:7]
+      if rc == 0:
+        if used_saved:
+          clear_git_rollback_target()
+        rc_info, info_out = run(["git", "log", "-1", "--format=%h %s", target_commit], cwd=REPO_DIR)
+        if rc_info == 0 and info_out.strip():
+          short_info = info_out.strip()
+      return web.json_response({
+        "ok": rc == 0,
+        "rc": rc,
+        "out": out,
+        "summary_key": "git_result_rollback_done",
+        "summary_vars": {"commit": short_info},
+        "empty_output": not out,
+      })
 
     if action == "git_sync":
       rc1, out1 = run(["bash", "-lc", "git branch | grep -v '^\\*' | xargs -r git branch -D"], cwd=REPO_DIR)

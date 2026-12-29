@@ -21,6 +21,7 @@ KNOWN_TOOL_ACTIONS = {
   "git_reset",
   "git_reset_repo_checkout",
   "git_reset_repo_fetch",
+  "git_rollback",
   "git_sync",
   "reboot",
   "rebuild_all",

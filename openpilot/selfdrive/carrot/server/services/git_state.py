@@ -54,6 +54,34 @@ def write_git_pull_time(ts: Optional[int] = None) -> None:
   write_git_state(data)
 
 
+def read_git_rollback_target() -> Optional[str]:
+  try:
+    value = str(read_git_state().get("rollback_prev_head") or "").strip()
+    return value or None
+  except Exception:
+    return None
+
+
+def write_git_rollback_target(before_head: str, after_head: str = "") -> None:
+  prev = str(before_head or "").strip()
+  if not prev:
+    return
+  data = read_git_state()
+  data["rollback_prev_head"] = prev
+  if after_head:
+    data["rollback_after_head"] = str(after_head).strip()
+  data["rollback_saved_at"] = int(time.time())
+  write_git_state(data)
+
+
+def clear_git_rollback_target() -> None:
+  data = read_git_state()
+  if "rollback_prev_head" in data:
+    data.pop("rollback_prev_head", None)
+    data.pop("rollback_after_head", None)
+    write_git_state(data)
+
+
 def read_auto_update_state() -> Dict[str, Any]:
   try:
     state = read_git_state().get("auto_update")

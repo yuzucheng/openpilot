@@ -370,7 +370,8 @@ function startGitPullStatusPolling() {
 function getToolCommandPreview(action, payload = {}) {
   switch (action) {
     case "shell_cmd": return String(payload.cmd || "").trim() || "command";
-    case "git_pull": return "git pull";
+    case "git_pull": return getUIText("git_pull_btn", "git pull");
+    case "git_rollback": return getUIText("git_rollback_btn", "Rollback Prev");
     case "git_sync": return "git sync";
     case "git_reset": return `git reset --${payload.mode || "hard"} ${payload.target || "HEAD"}`.trim();
     case "git_checkout": return `git checkout ${payload.branch || ""}`.trim();
@@ -1176,6 +1177,27 @@ function initToolsPage() {
       }
     } catch (e) {
       showError("git_pull", e);
+    }
+  });
+
+  bindOnce("btnGitRollback", async () => {
+    const title = getUIText("git_rollback_btn", "Rollback Prev");
+    const confirmMsg = getUIText(
+      "git_rollback_confirm",
+      "Roll back to the previous version before the last update (discards local changes)?"
+    );
+    if (!await appConfirm(confirmMsg, { title })) return;
+    try {
+      await runTool("git_rollback");
+      await refreshToolsMetaInfo();
+      await refreshGitPullStatus({ force: true });
+      if (await appConfirm(UI_STRINGS[LANG].confirm_reboot || "Reboot now?", {
+        title: UI_STRINGS[LANG].reboot || "Reboot",
+      })) {
+        await runTool("reboot");
+      }
+    } catch (e) {
+      showError("git_rollback", e);
     }
   });
 
