@@ -26,7 +26,7 @@ def load_policy():
   wrapper = ast.parse('def check(self): pass')
   wrapper.body[0].body = method.body[start:end] + [pose]
   ns = {'EventName': EventName, 'log': log, 'cal_status': log.LiveCalibrationData.Status.calibrated,
-        'TESTING_CLOSET': False, 'SIMULATION': False, 'REPLAY': False}
+        'DT_CTRL': 0.01, 'TESTING_CLOSET': False, 'SIMULATION': False, 'REPLAY': False}
   exec(compile(ast.fix_missing_locations(wrapper), '<startup event policy>', 'exec'), ns)
   return ns['check']
 
@@ -174,7 +174,7 @@ def test_settling_ends_five_seconds_after_loading_finishes():
   assert check(state)
   params['UsbGpuLoading'] = False
   assert check(state)
-  clock.now += 4.99
+  clock.now += 19.99
   assert check(state)
   clock.now += 0.01
   assert not check(state)

@@ -199,7 +199,7 @@ class SelfdriveD:
 
     self.big_model_loading = loading
     self.big_model_active = active
-    return loading or time.monotonic() < self.big_model_ready_t + 5.0
+    return loading or time.monotonic() < self.big_model_ready_t + 20.0
 
   def update_events(self, CS):
     """Compute onroadEvents from carState"""
@@ -444,14 +444,16 @@ class SelfdriveD:
     pose = self.sm['livePose']
     radar_errors = self.sm['radarState'].radarErrors
     model_inputs_ready = (self.sm.all_checks(['modelV2', 'radarState', 'livePose', 'liveCalibration',
-                                             'liveParameters', 'longitudinalPlan', 'driverAssistance']) and
+                                             'liveParameters', 'liveTorqueParameters', 'longitudinalPlan', 'driverAssistance']) and
                           pose.inputsOK and pose.sensorsOK and pose.posenetOK)
     if self.enabled or model_inputs_ready:
       self.model_startup_complete = True
     startup_fault = (radar_errors.canError or radar_errors.radarFault or radar_errors.wrongConfig or
                      radar_errors.radarUnavailableTemporary or
                      (self.sm.seen['livePose'] and (not pose.sensorsOK or not pose.posenetOK)))
-    model_starting = big_model_settling and not self.model_startup_complete and not startup_fault
+    cold_model_waiting = (not self.sm.seen.get('modelV2', True) and
+                          getattr(self.sm, 'frame', 0) * DT_CTRL < 45.0)
+    model_starting = (big_model_settling or cold_model_waiting) and not self.model_startup_complete and not startup_fault
     if model_starting and not model_inputs_ready:
       # The first model output precedes readiness of its downstream services.
       # Keep engagement blocked while they settle, without calling this a radar fault.
