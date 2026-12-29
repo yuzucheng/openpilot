@@ -244,7 +244,9 @@ class LongitudinalPlanner:
 
     elif self.reset_decel_timer > 0:
       # e2eStop (3) / e2eStopped (5) or force_slow_decel: exit soft decel ramp immediately
-      if force_slow_decel or int(getattr(carrot, 'xState', 0)) in (3, 5):
+      x_state = getattr(carrot, 'xState', None)
+      x_state_val = getattr(x_state, 'value', x_state)
+      if force_slow_decel or x_state_val in (3, 5, 'e2eStop', 'e2eStopped'):
         self.reset_decel_timer = 0
       else:
         ramp_steps = max(1, int(RESET_DECEL_RAMP_TIME / self.dt))
