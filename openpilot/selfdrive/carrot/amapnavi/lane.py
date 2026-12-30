@@ -16,11 +16,17 @@
 """
 
 import argparse
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
+
+SHM_VISION_STATE = "/dev/shm/c3_vision_state.json"
+HD_WIDTH = 640
+HD_HEIGHT = 400
+HD_JPEG_QUALITY = 62
 
 # 注意：不要在模块导入阶段 raise SystemExit。
 # manager 的 PythonProcess.prepare() 会 importlib.import_module() 预导入本模块，
@@ -224,8 +230,10 @@ class LaneStreamServer:
     self.status_lock = threading.Lock()
 
     self.latest_color = None
+    self.latest_hd = None
     self.latest_gray = None
     self.gray_mode = False
+    self.hd_mode = False
     self.last_snapshot_time = 0.0
 
     self.req_count = 0
@@ -234,6 +242,12 @@ class LaneStreamServer:
     self.req_frame_time = 0.05
 
     self.status_text = "waiting app connect..."
+    self.c3_lane_worker = None
+    try:
+      from openpilot.selfdrive.carrot.amapnavi.c3_lane_only import C3AdaptiveLaneWorker
+      self.c3_lane_worker = C3AdaptiveLaneWorker()
+    except Exception as e:
+      print(f"[lane] c3_lane_only unavailable: {e}")
 
   def _set_status(self, text):
     with self.status_lock:
@@ -266,8 +280,10 @@ class LaneStreamServer:
             time.sleep(1.0)
             continue
 
-        # 没有客户端请求时不干活
-        if time.monotonic() - self.last_snapshot_time > IDLE_TIMEOUT:
+        # 没有客户端请求且无 C3 自适应单模型车道线任务时不干活
+        http_active = (time.monotonic() - self.last_snapshot_time) <= IDLE_TIMEOUT
+        c3_active = self.c3_lane_worker is not None and self.c3_lane_worker.should_run()
+        if not http_active and not c3_active:
           time.sleep(0.1)
           continue
 
@@ -290,22 +306,32 @@ class LaneStreamServer:
 
         with self.req_lock:
           gray_mode = self.gray_mode
+          hd_mode = self.hd_mode
 
-        if gray_mode:
+        if http_active and gray_mode:
           jpeg = y_plane_to_gray_jpeg(buf, self.target_width, self.target_height, self.quality)
           if jpeg is None:
             continue
           with self.frame_lock:
             self.latest_gray = jpeg
+          if c3_active:
+            self.c3_lane_worker.offer_bgr(nv12_to_small_bgr(buf, self.target_width, self.target_height))
         else:
-          # 先抽稀再转 BGR，避免在全分辨率上做 cvtColor + resize
+          # 先抽稀再转 BGR（1928x1208 抽稀 3 倍即得 642x402，直接输出 /roadhd.jpg 几乎零额外开销）
           bgr = nv12_to_small_bgr(buf, self.target_width, self.target_height)
-          jpeg = encode_jpeg(bgr, self.target_width, self.target_height, self.quality)
+          if self.c3_lane_worker is not None:
+            self.c3_lane_worker.offer_bgr(bgr)
+          if http_active:
+            if hd_mode:
+              hd_jpeg = encode_jpeg(bgr, HD_WIDTH, HD_HEIGHT, HD_JPEG_QUALITY)
+              if hd_jpeg is not None:
+                with self.frame_lock:
+                  self.latest_hd = hd_jpeg
+            jpeg = encode_jpeg(bgr, self.target_width, self.target_height, self.quality)
+            if jpeg is not None:
+              with self.frame_lock:
+                self.latest_color = jpeg
           del bgr
-          if jpeg is None:
-            continue
-          with self.frame_lock:
-            self.latest_color = jpeg
 
         elapsed = time.monotonic() - started
         frame_times.append(elapsed * 1000)
@@ -322,7 +348,8 @@ class LaneStreamServer:
           frame_times.clear()
           last_print = now
 
-        sleep_time = self.req_frame_time - elapsed
+        target_period = self.req_frame_time if http_active else 0.65
+        sleep_time = target_period - elapsed
         if sleep_time > 0:
           time.sleep(sleep_time)
       except Exception as e:
@@ -356,7 +383,9 @@ class LaneStreamServer:
         self._send_bytes(text.encode("utf-8"), "text/plain; charset=utf-8")
 
       def do_GET(self):
-        path = self.path.split("?", 1)[0]
+        parts = self.path.split("?", 1)
+        path = parts[0]
+        query = parts[1] if len(parts) > 1 else ""
         try:
           if path == "/":
             self._send_bytes(HTML.encode("utf-8"), "text/html; charset=utf-8")
@@ -364,9 +393,27 @@ class LaneStreamServer:
             with server.status_lock:
               self._send_text(server.status_text)
           elif path == "/roadrgb.jpg":
-            self._send_bytes(server.snapshot_frame(gray=False), "image/jpeg")
+            if server.c3_lane_worker is not None:
+              server.c3_lane_worker.notify_app_poll("offload=1" in query, "offload=0" in query)
+            self._send_bytes(server.snapshot_frame(gray=False, hd=False), "image/jpeg")
+          elif path == "/roadhd.jpg":
+            if server.c3_lane_worker is not None:
+              server.c3_lane_worker.notify_app_poll("offload=1" in query, "offload=0" in query)
+            self._send_bytes(server.snapshot_frame(gray=False, hd=True), "image/jpeg")
           elif path == "/roadgray.jpg":
-            self._send_bytes(server.snapshot_frame(gray=True), "image/jpeg")
+            if server.c3_lane_worker is not None:
+              server.c3_lane_worker.notify_app_poll("offload=1" in query, "offload=0" in query)
+            self._send_bytes(server.snapshot_frame(gray=True, hd=False), "image/jpeg")
+          elif path == "/vision.json":
+            if server.c3_lane_worker is not None and "want=lane" in query:
+              server.c3_lane_worker.notify_app_poll(True)
+            vbytes = server.read_egpu_vision_bytes()
+            if vbytes is not None:
+              self._send_bytes(vbytes, "application/json; charset=utf-8")
+            elif server.c3_lane_worker is not None and server.c3_lane_worker._has_binary():
+              self.send_error(503, "c3 vision warming")
+            else:
+              self.send_error(404, "c3 vision unavailable")
           else:
             self.send_error(404, "not found")
         except (BrokenPipeError, ConnectionResetError):
@@ -380,11 +427,27 @@ class LaneStreamServer:
 
     return LaneHTTPHandler
 
-  def snapshot_frame(self, gray):
+  def read_egpu_vision_bytes(self):
+    """零算力只读转发外置显卡 (RX 9060 XT) 写入 /dev/shm 的实时感知结果；无显卡或超时返回 None。"""
+    try:
+      with open(SHM_VISION_STATE, "rb") as f:
+        raw = f.read()
+      data = json.loads(raw)
+      if not data.get("ready"):
+        return None
+      age_ns = time.monotonic_ns() - int(data.get("mono_ns", 0))
+      if 0 <= age_ns <= 2_000_000_000:
+        return raw
+    except Exception:
+      pass
+    return None
+
+  def snapshot_frame(self, gray, hd=False):
     """记录一次抓取请求并自适应调整取流间隔，返回最新 JPEG。"""
     self.last_snapshot_time = time.monotonic()
     with self.req_lock:
       self.gray_mode = gray
+      self.hd_mode = hd
 
       now = time.monotonic()
       if now - self.req_window_start > REQUEST_WINDOW:
@@ -403,7 +466,12 @@ class LaneStreamServer:
       self.req_count += 1
 
     with self.frame_lock:
-      jpeg = self.latest_gray if gray else self.latest_color
+      if gray:
+        jpeg = self.latest_gray
+      elif hd:
+        jpeg = self.latest_hd or self.latest_color
+      else:
+        jpeg = self.latest_color
 
     if jpeg is None:
       jpeg = blank_jpeg(self.target_width, self.target_height, self.quality, gray)
@@ -411,6 +479,8 @@ class LaneStreamServer:
 
   def serve(self, host="0.0.0.0"):
     """启动 HTTP 服务（阻塞）。"""
+    if self.c3_lane_worker is not None:
+      self.c3_lane_worker.start()
     threading.Thread(target=self.camera_thread, daemon=True).start()
     time.sleep(1)
 

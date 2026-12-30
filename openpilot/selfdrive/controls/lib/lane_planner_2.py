@@ -1,4 +1,6 @@
+import json
 import math
+import time
 import numpy as np
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -68,6 +70,12 @@ class LanePlanner:
     self.lane_width_left_filtered = FirstOrderFilter(1.0, 1.0, DT_MDL)
     self.lane_width_right_filtered = FirstOrderFilter(1.0, 1.0, DT_MDL)
     self.lane_offset_filtered = FirstOrderFilter(0.0, 2.0, DT_MDL)
+    # 外置显卡感知联动：大车微偏移避让 (±0.25m, 1.5s滤波) + 雪糕桶自动切无车道线 Laneless
+    self.heavy_offset_filtered = FirstOrderFilter(0.0, 1.5, DT_MDL)
+    self._c3v_poll_cnt = 0
+    self._heavy_left = False
+    self._heavy_right = False
+    self._cone_ahead = False
 
     self.lanefull_mode = False
     self.d_prob_count = 0
@@ -230,10 +238,31 @@ class LanePlanner:
     #  self.d_prob, self.lanefull_mode,
     #  self.lane_width_left_filtered.x, self.lane_width, self.lane_width_right_filtered.x)
 
+    # 5Hz 读 /dev/shm/c3_vision_state.json（外置显卡推送，零写盘开销）
+    self._c3v_poll_cnt += 1
+    if self._c3v_poll_cnt >= 4:
+      self._c3v_poll_cnt = 0
+      self._heavy_left = False
+      self._heavy_right = False
+      self._cone_ahead = False
+      try:
+        with open("/dev/shm/c3_vision_state.json", "r", encoding="utf-8") as _vf:
+          _vs = json.load(_vf)
+        if 0 <= (time.monotonic_ns() - int(_vs.get("mono_ns", 0))) <= 2_200_000_000:
+          self._heavy_left = bool(_vs.get("heavy_left", False))
+          self._heavy_right = bool(_vs.get("heavy_right", False))
+          self._cone_ahead = bool(_vs.get("cone_ahead", False))
+      except Exception:
+        pass
+
+    if self._cone_ahead:
+      self.d_prob = 0.0
+      self.d_prob_count = 0
+
     adjustLaneTime = self.params.get_float("LatMpcInputOffset") * 0.01 # 0.06 
     laneline_active = False
     self.d_prob_count = self.d_prob_count + 1 if self.d_prob > 0.3 else 0
-    if self.lanefull_mode and self.d_prob_count > int(1 / DT_MDL):
+    if self.lanefull_mode and not self._cone_ahead and self.d_prob_count > int(1 / DT_MDL):
       laneline_active = True
       use_dist_mode = False  ## 아무리생각해봐도.. 같은 방법인듯...
       if use_dist_mode:
@@ -245,10 +274,22 @@ class LanePlanner:
           lane_path_y_interp = np.interp(path_t * (1.0 + adjustLaneTime), self.ll_t[safe_idxs], lane_path_y[safe_idxs])
           path_xyz[:,1] = self.d_prob * lane_path_y_interp + (1.0 - self.d_prob) * path_xyz[:,1]
 
+    heavy_target = 0.0
+    if (v_ego >= 5.5 and self.lane_change_multiplier >= 0.9
+        and not CS.leftBlinker and not CS.rightBlinker):
+      max_nudge = float(np.interp(self.lane_width, [2.7, 3.2], [0.0, 0.25]))
+      left_bs = bool(CS.leftBlindspot or getattr(CS, "leftBlindspotOem", False) or getattr(CS, "leftBlindspotOnnx", False))
+      right_bs = bool(CS.rightBlindspot or getattr(CS, "rightBlindspotOem", False) or getattr(CS, "rightBlindspotOnnx", False))
+      if self._heavy_left and not self._heavy_right and not right_bs:
+        heavy_target = max_nudge
+      elif self._heavy_right and not self._heavy_left and not left_bs:
+        heavy_target = -max_nudge
+    self.heavy_offset_filtered.update(heavy_target)
 
-    path_xyz[:, 1] += (CAMERA_OFFSET + self.lane_offset_filtered.x)
+    total_lat_offset = float(np.clip(self.lane_offset_filtered.x + self.heavy_offset_filtered.x, -ADJUST_OFFSET_LIMIT, ADJUST_OFFSET_LIMIT))
+    path_xyz[:, 1] += (CAMERA_OFFSET + total_lat_offset)
 
-    self.offset_total = self.lane_offset_filtered.x
+    self.offset_total = total_lat_offset
 
     return path_xyz, laneline_active
 

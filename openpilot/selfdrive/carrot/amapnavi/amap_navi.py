@@ -23,6 +23,7 @@
 ``vehicle_state``），不再依赖项目里既有的 ``CarrotMan`` 等代码。
 """
 
+import json
 import threading
 import time
 
@@ -579,14 +580,25 @@ class AmapNaviServ:
       or _src(64, shared.rightFrontBlind))
 
     # 虚实线：归一为 -1 未知 / 0 虚线 / 1 实线（>=1 视为实线，与 solid_line_blind 口径一致）
-    #   注：lane 报文带心跳(1s)，lane_online 只代表"App 在线"；
-    #   是否**采信其线型**还要看 App 上报的 lane_valid(检测开关是否开着/是否停摆)。
-    #   否则 App 关闭虚实线检测时，心跳发出的"0(虚线)"会把 xiaoge/车厂线型压掉。
+    #   优先级：1) App 在线且上报有效线型 → 优先采信 App（兼容所有旧 C3/自定义线源）
+    #           2) 未开 App 或 App 未上报 → 自动读取外置显卡共享状态 (/dev/shm/c3_vision_state.json)
     lane_online = bool(self.transport.lane_online)
     line_valid = lane_online and bool(shared.lane_publish_valid)
+    left_line_out = (1 if shared.left_lane >= 1 else 0) if line_valid else -1
+    right_line_out = (1 if shared.right_lane >= 1 else 0) if line_valid else -1
+    if not line_valid:
+      try:
+        with open("/dev/shm/c3_vision_state.json", "r", encoding="utf-8") as _vf:
+          _vs = json.load(_vf)
+        if _vs.get("lane_valid") and 0 <= (time.monotonic_ns() - int(_vs.get("mono_ns", 0))) <= 2_500_000_000:
+          line_valid = True
+          left_line_out = int(_vs.get("left_lane", -1))
+          right_line_out = int(_vs.get("right_lane", -1))
+      except Exception:
+        pass
     msg.amapNavi.xiaogeLineValid = line_valid
-    msg.amapNavi.xiaogeLeftLine = (1 if shared.left_lane >= 1 else 0) if line_valid else -1
-    msg.amapNavi.xiaogeRightLine = (1 if shared.right_lane >= 1 else 0) if line_valid else -1
+    msg.amapNavi.xiaogeLeftLine = left_line_out
+    msg.amapNavi.xiaogeRightLine = right_line_out
 
     # 位图字段仅作兼容保留（旧代码/诊断用），UI 已改用上面的独立字段
     msg.amapNavi.leftBlind = ((8 if shared.left_lane_blind else 0) + (4 if shared.lidar_car_lblind else 0) +
