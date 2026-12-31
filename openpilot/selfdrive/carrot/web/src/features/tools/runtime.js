@@ -381,6 +381,9 @@ function getToolCommandPreview(action, payload = {}) {
     case "git_remote_add": return `git remote add/set-url ${payload.name || ""}`.trim();
     case "send_tmux_log": return "capture tmux";
     case "server_tmux_log": return "send tmux";
+    case "remote_assist_start": return getUIText("remote_assist_start_btn", "Start Remote Assist");
+    case "remote_assist_stop": return getUIText("remote_assist_stop_btn", "Stop Remote Assist");
+    case "remote_assist_diag": return getUIText("remote_assist_diag_btn", "Upload Diagnostics");
     case "delete_all_videos": return "delete all videos";
     case "delete_all_logs": return "delete all logs";
     case "rebuild_all": return "rebuild all";
@@ -1391,6 +1394,30 @@ function initToolsPage() {
       }
     } catch (e) {
       showError("server_tmux_log", e);
+    }
+  });
+
+  bindOnce("btnRemoteAssistStart", async () => {
+    try {
+      await runTool("remote_assist_start");
+    } catch (e) {
+      showError("remote_assist_start", e);
+    }
+  });
+
+  bindOnce("btnRemoteAssistStop", async () => {
+    try {
+      await runTool("remote_assist_stop");
+    } catch (e) {
+      showError("remote_assist_stop", e);
+    }
+  });
+
+  bindOnce("btnRemoteAssistDiag", async () => {
+    try {
+      await runTool("remote_assist_diag");
+    } catch (e) {
+      showError("remote_assist_diag", e);
     }
   });
 

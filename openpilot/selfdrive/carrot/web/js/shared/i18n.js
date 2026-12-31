@@ -263,6 +263,10 @@ function renderUIText() {
   setText("btnGitLog", getUIText("git_log_btn", "git log"));
   setText("btnGitBranch", getUIText("change_branch", "change branch"));
   setText("btnGitResetRepo", getUIText("reset_repo", "reset repo"));
+  setText("remoteAssistTitle", getUIText("remote_assist_title", "Remote Assist"));
+  setText("btnRemoteAssistStart", getUIText("remote_assist_start_btn", "Start Remote Assist"));
+  setText("btnRemoteAssistStop", getUIText("remote_assist_stop_btn", "Stop Remote Assist"));
+  setText("btnRemoteAssistDiag", getUIText("remote_assist_diag_btn", "Upload Diagnostics"));
   setText("btnDeviceLang", getUIText("device_lang_btn", "Device Lang"));
   setText("btnResetCalib", getUIText("reset_calib_btn", "Reset Calib"));
   setText("btnSendTmuxLog", getUIText("capture_tmux", "capture tmux"));

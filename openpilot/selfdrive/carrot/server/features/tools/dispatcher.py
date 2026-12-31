@@ -42,6 +42,11 @@ from ...services.git_state import (
 )
 from ...services.git_status import clear_git_status_cache
 from ...services.params import HAS_PARAMS, Params, ParamKeyType, get_all_param_values_for_backup
+from ...services.remote_assist import (
+  start_remote_assist,
+  stop_remote_assist,
+  upload_diagnostic_bundle,
+)
 from . import jobs
 from .actions import normalize_action, validate_action, validate_shell_argv
 
@@ -792,6 +797,36 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
       jobs.finish(job, ok=True, result={"ok": True, "out": "tmux send triggered"})
       return
 
+    if action == "remote_assist_start":
+      jobs.progress(job, message="starting remote assist", current=1, total=1)
+      result = await asyncio.to_thread(start_remote_assist)
+      jobs.finish(
+        job,
+        ok=bool(result.get("ok")),
+        result=result,
+        error=None if result.get("ok") else str(result.get("error") or "remote assist start failed"),
+        error_code=None if result.get("ok") else result.get("error_code"),
+      )
+      return
+
+    if action == "remote_assist_stop":
+      jobs.progress(job, message="stopping remote assist", current=1, total=1)
+      result = await asyncio.to_thread(stop_remote_assist, "manual")
+      jobs.finish(job, ok=bool(result.get("ok")), result=result)
+      return
+
+    if action == "remote_assist_diag":
+      jobs.progress(job, message="uploading diagnostic bundle", current=1, total=1)
+      result = await asyncio.to_thread(upload_diagnostic_bundle)
+      jobs.finish(
+        job,
+        ok=bool(result.get("ok")),
+        result=result,
+        error=None if result.get("ok") else str(result.get("error") or "diagnostic upload failed"),
+        error_code=None if result.get("ok") else result.get("error_code"),
+      )
+      return
+
     if action == "backup_settings":
       if not HAS_PARAMS or ParamKeyType is None:
         jobs.finish(
@@ -1306,6 +1341,18 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
       params = Params()
       params.put_nonblocking("CarrotException", "tmux_send")
       return web.json_response({"ok": True, "out": "tmux send triggered"})
+
+    if action == "remote_assist_start":
+      result = await asyncio.to_thread(start_remote_assist)
+      return web.json_response(result)
+
+    if action == "remote_assist_stop":
+      result = await asyncio.to_thread(stop_remote_assist, "manual")
+      return web.json_response(result)
+
+    if action == "remote_assist_diag":
+      result = await asyncio.to_thread(upload_diagnostic_bundle)
+      return web.json_response(result)
 
     if action == "backup_settings":
       if not HAS_PARAMS or ParamKeyType is None:

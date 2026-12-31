@@ -356,6 +356,22 @@
 
         <hr class="divider">
 
+        <div class="section tools-group is-open" data-tools-group="remote-assist">
+          <button class="tools-group__toggle" type="button" aria-expanded="true" aria-controls="toolsGroupBodyRemoteAssist">
+            <span id="remoteAssistTitle" class="section-title tools-group__title">Remote Assist</span>
+            <span class="tools-group__chevron" aria-hidden="true"></span>
+          </button>
+          <div id="toolsGroupBodyRemoteAssist" class="tools-group__body">
+            <div class="tools-group__bodyInner ui-action-grid">
+              <button id="btnRemoteAssistStart" class="btn" type="button">Start Remote Assist</button>
+              <button id="btnRemoteAssistStop" class="btn btn--danger" type="button">Stop Remote Assist</button>
+              <button id="btnRemoteAssistDiag" class="btn" type="button">Upload Diagnostics</button>
+            </div>
+          </div>
+        </div>
+
+        <hr class="divider">
+
         <div class="section tools-group" data-tools-group="system">
           <button class="tools-group__toggle" type="button" aria-expanded="false" aria-controls="toolsGroupBodySystem">
             <span id="userSystemTitle" class="section-title tools-group__title">User / System</span>
