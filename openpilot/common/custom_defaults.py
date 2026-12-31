@@ -15,8 +15,67 @@ from pathlib import Path
 from typing import Any
 
 
-# Keep global defaults empty so non-matching vehicles always use stock defaults.
-GLOBAL_DEFAULTS: dict[str, Any] = {}
+# Branch-wide tuned defaults applied to all vehicles on fresh install / reset.
+# Hardware-specific and EPS-torque-specific parameters stay scoped below.
+GLOBAL_DEFAULTS: dict[str, Any] = {
+  "AutoCruiseControl": 1,
+  "AutoCurveSpeedFactor": 150,
+  "AutoEngage": 2,
+  "AutoGasTokSpeed": 30,
+  "AutoNaviCountDownMode": 0,
+  "AutoNaviSpeedCtrlEnd": 10,
+  "AutoNaviSpeedCtrlMode": 3,
+  "AutoNaviSpeedDecelRate": 80,
+  "AutoNaviSpeedSafetyFactor": 100,
+  "AutoRoadSpeedAdjust": -1,
+  "AutoRoadSpeedLimitOffset": 0,
+  "AutoSpeedUptoRoadSpeedLimit": 100,
+  "AutoTurnControl": 2,
+  "CruiseEcoControl": 0,
+  "CruiseMaxVals0": 110,
+  "CruiseMaxVals1": 120,
+  "CruiseMaxVals2": 115,
+  "CruiseMaxVals3": 75,
+  "CruiseMaxVals4": 45,
+  "CruiseMaxVals5": 30,
+  "CruiseMaxVals6": 25,
+  "CruiseSpeedUnit": 5,
+  "CruiseSpeedUnitBasic": 5,
+  "DisableDM": 1,
+  "DriverMonitoringEnabled": False,
+  "LaneChangeBsd": 1,
+  "LaneLineCheck": 1,
+  "LatMpcAccelCost": 30,
+  "LatMpcInputOffset": 0,
+  "LatMpcPathCost": 350,
+  "LatSmoothSec": 15,
+  "LongitudinalPersonality": 2,
+  "LongitudinalPersonalityMax": 4,
+  "MyDrivingMode": 1,
+  "OnnxBsdThreshold": 45,
+  "ShowPathColor": 12,
+  "ShowPathColorCruiseOff": 1,
+  "ShowPathMode": 16,
+  "ShowPathModeLane": 16,
+  "SoundVolumeAdjustEngage": 120,
+  "StopDistanceCarrot": 600,
+  "TFollowDecelBoost": 50,
+  "TFollowGap1": 100,
+  "TFollowGap2": 110,
+  "TFollowGap3": 130,
+  "TFollowGap4": 150,
+  "TurnSpeedControlMode": 2,
+  "UseLaneLineCurveSpeed": 20,
+  "UseLaneLineSpeed": 0,
+  "VEgoStopping": 75,
+}
+
+# Brand-level defaults (e.g. NNFF enabled by default on Hyundai vehicles only).
+BRAND_DEFAULTS: dict[str, dict[str, Any]] = {
+  "HYUNDAI": {
+    "NNFF": 1,
+  },
+}
 
 # Vehicle-specific tuning & hardware defaults keyed by canonical profile ID.
 CAR_PROFILE_ALIASES: dict[str, str] = {
@@ -31,66 +90,16 @@ CAR_PROFILE_VIN_HASHES: dict[str, str] = {
 
 CAR_PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
   "HYUNDAI_SANTA_FE": {
-    "AutoCruiseControl": 1,
-    "AutoCurveSpeedFactor": 150,
-    "AutoEngage": 2,
-    "AutoGasTokSpeed": 30,
-    "AutoNaviCountDownMode": 0,
-    "AutoNaviSpeedCtrlEnd": 10,
-    "AutoNaviSpeedCtrlMode": 3,
-    "AutoNaviSpeedDecelRate": 80,
-    "AutoNaviSpeedSafetyFactor": 100,
-    "AutoRoadSpeedAdjust": -1,
-    "AutoRoadSpeedLimitOffset": 0,
-    "AutoSpeedUptoRoadSpeedLimit": 100,
-    "AutoTurnControl": 2,
-    "CruiseEcoControl": 0,
-    "CruiseMaxVals0": 110,
-    "CruiseMaxVals1": 120,
-    "CruiseMaxVals2": 115,
-    "CruiseMaxVals3": 75,
-    "CruiseMaxVals4": 45,
-    "CruiseMaxVals5": 30,
-    "CruiseMaxVals6": 25,
-    "CruiseSpeedUnit": 5,
-    "CruiseSpeedUnitBasic": 5,
-    "DisableDM": 1,
-    "DriverMonitoringEnabled": False,
     "EnableCornerRadar": 2,
     "EnableEscc": 1,
     "EnableRadarTracks": 3,
-    "LaneChangeBsd": 1,
-    "LaneLineCheck": 1,
-    "LatMpcAccelCost": 30,
-    "LatMpcInputOffset": 0,
-    "LatMpcPathCost": 350,
-    "LatSmoothSec": 15,
     "LateralTorqueAccelFactor": 3100,
     "LateralTorqueCustom": 1,
     "LateralTorqueFriction": 35,
     "LateralTorqueKd": 6,
     "LateralTorqueKf": 94,
     "LateralTorqueKpV": 72,
-    "LongitudinalPersonality": 2,
-    "LongitudinalPersonalityMax": 4,
-    "MyDrivingMode": 1,
     "NNFF": 1,
-    "OnnxBsdThreshold": 45,
-    "ShowPathColor": 12,
-    "ShowPathColorCruiseOff": 1,
-    "ShowPathMode": 16,
-    "ShowPathModeLane": 16,
-    "SoundVolumeAdjustEngage": 120,
-    "StopDistanceCarrot": 600,
-    "TFollowDecelBoost": 50,
-    "TFollowGap1": 100,
-    "TFollowGap2": 110,
-    "TFollowGap3": 130,
-    "TFollowGap4": 150,
-    "TurnSpeedControlMode": 2,
-    "UseLaneLineCurveSpeed": 20,
-    "UseLaneLineSpeed": 0,
-    "VEgoStopping": 75,
   },
 }
 
@@ -176,6 +185,13 @@ def _match_profile(name: str) -> str | None:
   return CAR_PROFILE_ALIASES.get(key)
 
 
+def _match_brand(name: str) -> str | None:
+  key = name.strip().upper()
+  if key.startswith("HYUNDAI"):
+    return "HYUNDAI"
+  return None
+
+
 def _match_vin(vin: str) -> str | None:
   cleaned = vin.strip()
   if not cleaned:
@@ -185,7 +201,8 @@ def _match_vin(vin: str) -> str | None:
 
 
 def detect_car_profile(params: Any) -> str | None:
-  """Return canonical vehicle profile ID if the device matches one, else None."""
+  """Return canonical vehicle profile ID (specific model or brand), else None."""
+  brand_fallback: str | None = None
   for key in ("CarSelected3", "CarName"):
     try:
       val = _to_text(params.get(key))
@@ -195,6 +212,8 @@ def detect_car_profile(params: Any) -> str | None:
       profile = _match_profile(val)
       if profile is not None:
         return profile
+      if brand_fallback is None:
+        brand_fallback = _match_brand(val)
 
   try:
     cp_bytes = params.get("CarParamsPersistent")
@@ -210,9 +229,11 @@ def detect_car_profile(params: Any) -> str | None:
         profile = _match_vin(str(getattr(cp, "carVin", "")))
         if profile is not None:
           return profile
+        if brand_fallback is None:
+          brand_fallback = _match_brand(str(cp.carFingerprint)) or _match_brand(str(getattr(cp, "brand", "")))
     except Exception:
       pass
-  return None
+  return brand_fallback
 
 
 def apply_global_defaults(params: Any, *, force: bool = False) -> list[str]:
@@ -238,13 +259,16 @@ def apply_car_profile_defaults(
   force: bool = False,
   marker_path: Path | None = None,
 ) -> tuple[str | None, list[str]]:
-  """Apply vehicle-specific defaults once when the matching vehicle is detected.
+  """Apply vehicle-specific or brand-specific defaults once when detected.
 
   Values already customized away from stock defaults are never overwritten
   unless force=True.
   """
   profile = detect_car_profile(params)
-  if profile is None or profile not in CAR_PROFILE_DEFAULTS:
+  if profile is None:
+    return None, []
+  profile_defaults = CAR_PROFILE_DEFAULTS.get(profile) or BRAND_DEFAULTS.get(profile)
+  if not profile_defaults:
     return None, []
 
   marker = marker_path if marker_path is not None else _default_marker_path(params)
@@ -253,7 +277,7 @@ def apply_car_profile_defaults(
     return profile, []
 
   written: list[str] = []
-  for key, value in CAR_PROFILE_DEFAULTS[profile].items():
+  for key, value in profile_defaults.items():
     try:
       current = params.get(key)
       stock_default = params.get_default_value(key)
