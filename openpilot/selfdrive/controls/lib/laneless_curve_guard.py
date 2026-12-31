@@ -24,6 +24,7 @@ CAR_HALF_WIDTH = 0.95          # ~1.90 m SUV width
 FAR_LINE_TIRE_MARGIN = 0.35
 MAX_HEAVY_SHIFT = 0.42
 MAX_PATH_OFFSET_M = 0.35
+EVASIVE_MODEL_DEV_M = 0.60     # yield immediately if E2E model deliberately steers >0.60m off centerline ahead (obstacle avoidance)
 
 STRAIGHT_DEADBAND_M = 0.05
 STRAIGHT_KP = 0.0038
@@ -51,12 +52,78 @@ VISION_STATE_PATH = "/dev/shm/c3_vision_state.json"
 VISION_FRESH_NS = 2_200_000_000
 
 
-def _sample_lane_geom(lane_lines, lane_probs):
-  """Extract (y_left0, y_right0, p_left, p_right, psi_err) from modelV2.laneLines.
+def _fit_quad_origin(xs, ys):
+  """Least-squares quadratic y = c0 + c1*x + c2*x^2 over near/mid range (0..18m).
 
-  Uses 3-point quadratic tangent estimation at x=0 so road curvature (0.5*k*x^2)
-  never contaminates the heading error estimate on tight curves.
+  Returns (c0, c1, 2*c2) = (y0, dy/dx at 0, curvature d2y/dx2).
+  Suppresses per-point vision noise while remaining completely immune to curve
+  contamination in heading estimation.
   """
+  s0 = s1 = s2 = s3 = s4 = 0.0
+  sy0 = sy1 = sy2 = 0.0
+  for x, y in zip(xs, ys):
+    xf = float(x)
+    if xf < -0.1 or xf > 18.5:
+      continue
+    yf = float(y)
+    x2 = xf * xf
+    s0 += 1.0
+    s1 += xf
+    s2 += x2
+    s3 += x2 * xf
+    s4 += x2 * x2
+    sy0 += yf
+    sy1 += xf * yf
+    sy2 += x2 * yf
+
+  if s0 < 3.0:
+    return float(ys[0]), 0.0, 0.0
+
+  # Solve symmetric 3x3 normal equations via Cramer's rule
+  det = (
+    s0 * (s2 * s4 - s3 * s3)
+    - s1 * (s1 * s4 - s2 * s3)
+    + s2 * (s1 * s3 - s2 * s2)
+  )
+  if abs(det) < 1e-9:
+    return float(ys[0]), 0.0, 0.0
+
+  det0 = (
+    sy0 * (s2 * s4 - s3 * s3)
+    - s1 * (sy1 * s4 - s3 * sy2)
+    + s2 * (sy1 * s3 - s2 * sy2)
+  )
+  det1 = (
+    s0 * (sy1 * s4 - s3 * sy2)
+    - sy0 * (s1 * s4 - s2 * s3)
+    + s2 * (s1 * sy2 - sy1 * s2)
+  )
+  det2 = (
+    s0 * (s2 * sy2 - sy1 * s3)
+    - s1 * (s1 * sy2 - sy1 * s2)
+    + sy0 * (s1 * s3 - s2 * s2)
+  )
+  c0 = det0 / det
+  c1 = det1 / det
+  c2 = det2 / det
+  return c0, c1, 2.0 * c2
+
+
+def _interp_y(xs, ys, target_x: float) -> float | None:
+  if xs is None or ys is None or len(xs) < 2 or len(xs) != len(ys):
+    return None
+  for i in range(1, len(xs)):
+    x0, x1 = float(xs[i - 1]), float(xs[i])
+    if x1 >= target_x:
+      if abs(x1 - x0) < 1e-6:
+        return float(ys[i])
+      t = (target_x - x0) / (x1 - x0)
+      return float(ys[i - 1]) + t * (float(ys[i]) - float(ys[i - 1]))
+  return None
+
+
+def _sample_lane_geom(lane_lines, lane_probs):
+  """Extract (y_left0, y_right0, p_left, p_right, psi_err, lane_curv, yc_12m) from modelV2.laneLines."""
   if lane_lines is None or lane_probs is None or len(lane_lines) < 3 or len(lane_probs) < 3:
     return None
   p_left = float(lane_probs[1])
@@ -65,37 +132,16 @@ def _sample_lane_geom(lane_lines, lane_probs):
   rl = lane_lines[2]
   if len(ll.y) < 5 or len(rl.y) < 5 or len(ll.x) < 5 or len(rl.x) < 5:
     return None
-  y_left0 = float(ll.y[0])
-  y_right0 = float(rl.y[0])
 
-  def _sample_at(xs, ys, target_x):
-    for x, y in zip(xs, ys):
-      if x >= target_x:
-        return float(x), float(y)
-    return float(xs[-1]), float(ys[-1])
-
-  x_l1, y_l1 = _sample_at(ll.x, ll.y, 5.0)
-  x_l2, y_l2 = _sample_at(ll.x, ll.y, 12.0)
-  x_r1, y_r1 = _sample_at(rl.x, rl.y, 5.0)
-  x_r2, y_r2 = _sample_at(rl.x, rl.y, 12.0)
-
-  yc0 = 0.5 * (y_left0 + y_right0)
-  x1 = max(2.0, 0.5 * (x_l1 + x_r1))
-  yc1 = 0.5 * (y_l1 + y_r1)
-  x2 = max(x1 + 2.0, 0.5 * (x_l2 + x_r2))
-  yc2 = 0.5 * (y_l2 + y_r2)
-
-  # Exact tangent dy/dx and curvature d2y/dx2 at x=0 from quadratic through (0, yc0), (x1, yc1), (x2, yc2)
-  denom = x1 * x2 * (x2 - x1)
-  if denom > 1e-6:
-    slope0 = (x2 * x2 * (yc1 - yc0) - x1 * x1 * (yc2 - yc0)) / denom
-    lane_curv = 2.0 * (x1 * (yc2 - yc0) - x2 * (yc1 - yc0)) / denom
-  else:
-    slope0 = (yc1 - yc0) / x1
-    lane_curv = 0.0
+  yl0, sl_l, curv_l = _fit_quad_origin(ll.x, ll.y)
+  yr0, sl_r, curv_r = _fit_quad_origin(rl.x, rl.y)
+  slope0 = 0.5 * (sl_l + sl_r)
+  lane_curv = 0.5 * (curv_l + curv_r)
   # If lane center moves right (+y) ahead at x=0, car heading is pointed left -> psi_err < 0
   psi_err = -math.atan(slope0)
-  return y_left0, y_right0, p_left, p_right, psi_err, lane_curv
+  yc0 = 0.5 * (yl0 + yr0)
+  yc_12m = yc0 + slope0 * 12.0 + 0.5 * lane_curv * 144.0
+  return yl0, yr0, p_left, p_right, psi_err, lane_curv, yc_12m
 
 
 class LanelessCurveGuard:
@@ -173,7 +219,7 @@ class LanelessCurveGuard:
       self.last_mode = "no_lanes"
       return raw_curv, self.last_mode
 
-    y_left, y_right, p_left, p_right, psi_err, lane_curv = geom
+    y_left, y_right, p_left, p_right, psi_err, lane_curv, yc_12m = geom
     lane_w = y_right - y_left
     if not (MIN_LANE_WIDTH <= lane_w <= MAX_LANE_WIDTH) or p_left < MIN_LANE_PROB or p_right < MIN_LANE_PROB:
       self._target_offset_filt = self._smooth(self._target_offset_filt, 0.0, 0.30)
@@ -181,6 +227,23 @@ class LanelessCurveGuard:
       self._i_term = self._smooth(self._i_term, 0.0, 0.40)
       self.last_mode = "unclear_or_wide"
       return raw_curv, self.last_mode
+
+    # Evasive-maneuver protection: if E2E model deliberately plans >0.60m off the
+    # lane centerline 12m ahead on a straight (or away from curve apex), yield
+    # immediately so we never fight obstacle/workzone avoidance even if vision missed cones.
+    pos = getattr(model_v2, "position", None)
+    if pos is not None:
+      y_mod_12m = _interp_y(getattr(pos, "x", None), getattr(pos, "y", None), 12.0)
+      if y_mod_12m is not None:
+        model_dev = y_mod_12m - yc_12m
+        is_evasive_on_straight = abs(lane_curv) < MIN_CURVE_CURV and abs(model_dev) > EVASIVE_MODEL_DEV_M
+        is_evasive_away_from_apex = abs(lane_curv) >= MIN_CURVE_CURV and abs(model_dev) > 0.75 and (model_dev * lane_curv < 0.0)
+        if is_evasive_on_straight or is_evasive_away_from_apex:
+          self._target_offset_filt = self._smooth(self._target_offset_filt, 0.0, 0.20)
+          self._corr_filt = self._smooth(self._corr_filt, 0.0, 0.15)
+          self._i_term = self._smooth(self._i_term, 0.0, 0.25)
+          self.last_mode = "evasive_cutout"
+          return raw_curv, self.last_mode
 
     # Current car offset in lane (+ right of center, - left of center)
     car_offset = -0.5 * (y_left + y_right)

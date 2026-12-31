@@ -114,3 +114,23 @@ def test_wide_highway_exit_immediate_cutout():
   out, mode = g.apply(m, cs, 0.0025, poll_vision=False)
   assert mode == "unclear_or_wide"
   assert out == 0.0025
+
+
+def test_evasive_obstacle_avoidance_yields_even_if_cone_missed():
+  g = LanelessCurveGuard(dt=0.05)
+  # Vision missed cone (_cone_ahead=False), but E2E model plans -0.90m left evasion at x=12m
+  xs = [0.0, 2.0, 5.0, 8.0, 10.0, 12.0, 15.0]
+  dummy = NS(x=xs, y=[0.0] * len(xs))
+  ll = NS(x=xs, y=[-1.8] * len(xs))
+  rl = NS(x=xs, y=[+1.8] * len(xs))
+  pos = NS(x=xs, y=[-0.90 * min(1.0, x / 12.0) for x in xs])
+  m = NS(
+    laneLines=[dummy, ll, rl, dummy],
+    laneLineProbs=[0.0, 0.9, 0.9, 0.0],
+    position=pos,
+    meta=NS(laneChangeState="off", desire="none"),
+  )
+  cs = _make_cs(70.0)
+  out, mode = g.apply(m, cs, -0.004, poll_vision=False)
+  assert mode == "evasive_cutout"
+  assert out == -0.004
