@@ -26,7 +26,7 @@ ASSIST_BASE_URL = os.environ.get("C3_ASSIST_URL", "https://carkeyai.cn/c3assist"
 TEMP_KEY_TAG = "# c3assist-temp"
 DEFAULT_AUTHORIZED_KEYS = os.environ.get(
   "C3_ASSIST_AUTH_KEYS",
-  "/home/comma/.ssh/authorized_keys",
+  "/tmp/authorized_keys",
 )
 TUNNEL_KEY_PATH = os.environ.get("C3_ASSIST_TUNNEL_KEY", "/tmp/c3assist_tunnel_key")
 REPO_DIR = os.environ.get("C3_ASSIST_REPO_DIR", "/data/openpilot")
@@ -181,12 +181,13 @@ def install_temp_pubkeys(pubkeys: List[str], auth_keys_path: Optional[str] = Non
     return 0
 
   parent = os.path.dirname(auth_keys_path)
-  if parent:
+  if parent and parent != "/tmp":
     os.makedirs(parent, mode=0o700, exist_ok=True)
-    try:
-      os.chmod(parent, 0o700)
-    except OSError:
-      pass
+    if os.path.basename(parent) == ".ssh":
+      try:
+        os.chmod(parent, 0o700)
+      except OSError:
+        pass
 
   existing_lines: List[str] = []
   if os.path.exists(auth_keys_path):
