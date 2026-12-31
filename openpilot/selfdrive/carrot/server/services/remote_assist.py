@@ -121,14 +121,23 @@ def get_device_metadata() -> Dict[str, str]:
   }
 
 
+def _import_messaging():
+  try:
+    from openpilot.cereal import messaging
+    return messaging
+  except Exception:
+    import cereal.messaging as messaging
+    return messaging
+
+
 def _sample_vego() -> Optional[float]:
   """Poll carState briefly to read live vEgo (m/s). Returns None if unavailable."""
   try:
-    import cereal.messaging as messaging
+    messaging = _import_messaging()
     sm = messaging.SubMaster(["carState"])
-    for _ in range(3):
-      sm.update(200)
-      if sm.updated["carState"]:
+    for _ in range(5):
+      sm.update(150)
+      if sm.updated["carState"] or sm.recv_frame.get("carState", 0) > 0:
         return abs(float(sm["carState"].vEgo))
   except Exception:
     return None
@@ -313,7 +322,7 @@ def start_remote_assist() -> Dict[str, Any]:
   stationary, v_ego, reason = is_vehicle_stationary()
   if not stationary:
     if reason == "onroad_no_carstate":
-      msg = "安全限制：车辆处于行车状态且未读取到车速，请停车熄火后再开启远程协助。"
+      msg = "安全限制：未能读取实时车速，请挂 P 挡保持车速为 0（或稍等 3 秒）后重试。"
     else:
       msg = f"安全限制：当前车速 {v_ego * 3.6:.1f} km/h，仅允许车速为 0 时开启远程协助。"
     return {"ok": False, "error": msg, "error_code": "VEHICLE_NOT_STATIONARY", "out": msg}
