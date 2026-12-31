@@ -21,7 +21,9 @@ from openpilot.selfdrive.carrot.radar_motion.timing import front_radar_distance_
 
 
 LIVE_TRACKS_FALLBACK_TIMEOUT_S = 0.10
-MIN_LONGITUDINAL_PLAN_INTERVAL_NS = 25_000_000
+# Cap longitudinalPlan at <=25 Hz (within services.py's 14-25 Hz range) even when
+# a car's radar publishes high-rate liveTracks (e.g. Hyundai Elantra 2021 at ~80 Hz).
+MIN_LONGITUDINAL_PLAN_INTERVAL_NS = 40_000_000
 
 
 def main():
@@ -56,11 +58,19 @@ def main():
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'lateralPlan'])
   # One process owns both planners to avoid another ~100 MB Python runtime.
   # Hyundai's two inputs wake this serial loop independently; no MPC overlaps.
+  # When polling high-rate liveTracks (~80 Hz on some Hyundai radars), SubMaster
+  # wakes up faster than modelV2/liveTracks nominal 20 Hz, causing 100 Hz non-polled
+  # services to exceed SubMaster's 20 Hz-capped FrequencyTracker and falsely flip
+  # longitudinalPlan.valid / driverAssistance.valid to False.
+  ignore_avg_freq = (
+    ['radarState', 'liveTracks', 'carState', 'carControl', 'controlsState', 'selfdriveState']
+    if live_tracks_longitudinal else ['radarState']
+  )
   sm = messaging.SubMaster(
     ['carControl', 'carState', 'controlsState', 'liveParameters', 'radarState',
      'liveTracks', 'modelV2', 'selfdriveState', 'carrotMan', 'carrotNavi', 'livePose'],
     poll=(['modelV2', 'liveTracks'] if live_tracks_longitudinal else 'modelV2'),
-    ignore_avg_freq=['radarState'],
+    ignore_avg_freq=ignore_avg_freq,
   )
   carrot = CarrotPlanner()
   model_frame = 0
