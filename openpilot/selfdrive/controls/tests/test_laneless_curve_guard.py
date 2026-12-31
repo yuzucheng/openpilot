@@ -3,15 +3,15 @@ from types import SimpleNamespace as NS
 from openpilot.selfdrive.controls.lib.laneless_curve_guard import LanelessCurveGuard
 
 
-def _make_model(y_left, y_right, p_left=0.9, p_right=0.9, lc_state="off", dy10=0.0):
+def _make_model(y_left, y_right, p_left=0.9, p_right=0.9, lc_state="off", desire="none", dy10=0.0, curv=0.0):
   xs = [0.0, 2.0, 5.0, 8.0, 10.0, 15.0]
   dummy = NS(x=xs, y=[0.0] * len(xs))
-  ll = NS(x=xs, y=[y_left + dy10 * (x / 10.0) for x in xs])
-  rl = NS(x=xs, y=[y_right + dy10 * (x / 10.0) for x in xs])
+  ll = NS(x=xs, y=[y_left + dy10 * (x / 10.0) + 0.5 * curv * x * x for x in xs])
+  rl = NS(x=xs, y=[y_right + dy10 * (x / 10.0) + 0.5 * curv * x * x for x in xs])
   return NS(
     laneLines=[dummy, ll, rl, dummy],
     laneLineProbs=[0.0, p_left, p_right, 0.0],
-    meta=NS(laneChangeState=lc_state),
+    meta=NS(laneChangeState=lc_state, desire=desire),
   )
 
 
@@ -28,14 +28,50 @@ def _make_cs(v_kph=100.0, left_b=False, right_b=False, steer_p=False, left_bs=Fa
 
 def test_curve_centering_pushes_away_from_inner_apex():
   g = LanelessCurveGuard(dt=0.05)
-  # Right curve (+curv), car shifted 0.55m right (toward inner right line): y_left=-2.35, y_right=+1.25
-  m = _make_model(-2.35, 1.25)
-  cs = _make_cs(100.0)
-  out = 0.0025
+  # Right curve (+curv = 1/90m), car shifted 0.55m right (toward inner right line): y_left=-2.35, y_right=+1.25
+  m = _make_model(-2.35, 1.25, curv=1.0 / 90.0)
+  cs = _make_cs(55.0)
+  out = 1.0 / 90.0
   for _ in range(20):
-    out, mode = g.apply(m, cs, 0.0025, poll_vision=False)
+    out, mode = g.apply(m, cs, 1.0 / 90.0, poll_vision=False)
   assert mode == "center"
-  assert 0.0 < out < 0.0025  # reduced right curvature to pull back to lane center, never flipped
+  assert 0.0 < out < 1.0 / 90.0  # pulls away from inner apex even on tight R=90m curves
+
+
+def test_straight_road_anti_right_bias_and_path_offset():
+  g = LanelessCurveGuard(dt=0.05)
+  # Straight road (curv=0), car drifted +0.30m right: y_left=-2.10, y_right=+1.50
+  m = _make_model(-2.10, 1.50, p_left=0.85, p_right=0.85, curv=0.0)
+  cs = _make_cs(100.0)
+  for _ in range(30):
+    out_zero, mode = g.apply(m, cs, 0.0008, poll_vision=False, path_offset_m=0.0)
+  assert mode == "straight_center"
+  assert out_zero < 0.0002  # actively counteracts rightward model drift
+
+  g2 = LanelessCurveGuard(dt=0.05)
+  for _ in range(30):
+    out_left, mode2 = g2.apply(m, cs, 0.0008, poll_vision=False, path_offset_m=-0.10)
+  assert mode2 == "straight_center"
+  assert out_left < out_zero  # negative PathOffset pulls further left
+
+
+def test_straight_road_low_confidence_no_intervention():
+  g = LanelessCurveGuard(dt=0.05)
+  # p=0.60 is below STRAIGHT_MIN_LANE_PROB (0.65) -> must not intervene on straight road
+  m = _make_model(-2.10, 1.50, p_left=0.60, p_right=0.60, curv=0.0)
+  cs = _make_cs(80.0)
+  out, mode = g.apply(m, cs, 0.0, poll_vision=False)
+  assert mode == "straight"
+  assert abs(out) < 1e-6
+
+
+def test_turn_desire_immediate_cutout():
+  g = LanelessCurveGuard(dt=0.05)
+  m = _make_model(-2.10, 1.50, p_left=0.9, p_right=0.9, desire="turnRight", curv=0.01)
+  cs = _make_cs(35.0)
+  out, mode = g.apply(m, cs, 0.01, poll_vision=False)
+  assert mode == "cutout"
+  assert out == 0.01
 
 
 def test_heavy_vehicle_nudge_overrides_curve_centering():
@@ -56,14 +92,14 @@ def test_heavy_vehicle_nudge_blocked_by_target_side_blindspot():
   m = _make_model(-1.8, 1.8)
   cs = _make_cs(100.0, left_bs=True)  # blindspot on left -> must not nudge left
   out, mode = g.apply(m, cs, 0.0, poll_vision=False)
-  assert mode == "straight"
+  assert mode == "straight_center"
   assert abs(out) < 1e-6
 
 
 def test_cone_workzone_immediate_cutout():
   g = LanelessCurveGuard(dt=0.05)
   g._cone_ahead = True
-  m = _make_model(-2.35, 1.25)
+  m = _make_model(-2.35, 1.25, curv=0.0025)
   cs = _make_cs(100.0)
   out, mode = g.apply(m, cs, 0.0025, poll_vision=False)
   assert mode == "cutout"
@@ -73,7 +109,7 @@ def test_cone_workzone_immediate_cutout():
 def test_wide_highway_exit_immediate_cutout():
   g = LanelessCurveGuard(dt=0.05)
   # Right exit widens lane to 5.6m
-  m = _make_model(-1.8, 3.8)
+  m = _make_model(-1.8, 3.8, curv=0.0025)
   cs = _make_cs(100.0)
   out, mode = g.apply(m, cs, 0.0025, poll_vision=False)
   assert mode == "unclear_or_wide"

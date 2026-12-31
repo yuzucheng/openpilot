@@ -204,6 +204,7 @@ class Controls:
       self._cached_use_lane_line_curve_speed = self.params.get_int("UseLaneLineCurveSpeed")
       self._cached_lat_smooth_seconds = self.params.get_float("LatSmoothSec") * 0.01
       self._cached_steer_actuator_delay = self.params.get_float("SteerActuatorDelay") * 0.01
+      self._cached_path_offset = self.params.get_int("PathOffset") * 0.01
     curve_thresh = self._cached_use_lane_line_curve_speed
     if not lat_plan.useLaneLines:
       self.lanefull_mode_enabled = False
@@ -246,7 +247,9 @@ class Controls:
         model_v2.position.x, model_v2.position.y, CS.vEgo, raw_curv
       )
       if not low_spd_trig:
-        adj_curv, _ = self.laneless_curve_guard.apply(model_v2, CS, adj_curv)
+        adj_curv, _ = self.laneless_curve_guard.apply(
+          model_v2, CS, adj_curv, path_offset_m=self._cached_path_offset
+        )
       new_desired_curvature = smooth_value(adj_curv, self.desired_curvature, smooth_tau)
 
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
