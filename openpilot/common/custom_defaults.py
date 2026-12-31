@@ -1,12 +1,13 @@
 """Pure-Python custom default parameters with vehicle-specific profile support.
 
-Keeps multi-car compatibility while allowing fresh C3 installs to boot with
-pre-tuned general defaults and automatically apply vehicle-specific tuning
-(e.g., Hyundai Santa Fe 2019-20) once the car is selected or fingerprinted.
-Never overwrites values that the user has already customized.
+Other vehicles always keep stock/factory defaults on fresh install and reset.
+When the device matches a configured vehicle profile (e.g., Hyundai Santa Fe
+2019-20 by model/fingerprint or hashed VIN), its tuned profile is applied once
+automatically without overwriting values the user has already customized.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -14,47 +15,8 @@ from pathlib import Path
 from typing import Any
 
 
-# General driving/UX defaults safe across supported vehicles.
-GLOBAL_DEFAULTS: dict[str, Any] = {
-  "AutoCruiseControl": 1,
-  "AutoCurveSpeedFactor": 150,
-  "AutoEngage": 2,
-  "AutoGasTokSpeed": 30,
-  "AutoNaviCountDownMode": 0,
-  "AutoNaviSpeedCtrlEnd": 10,
-  "AutoNaviSpeedCtrlMode": 3,
-  "AutoNaviSpeedDecelRate": 80,
-  "AutoNaviSpeedSafetyFactor": 100,
-  "AutoRoadSpeedAdjust": -1,
-  "AutoRoadSpeedLimitOffset": 0,
-  "AutoSpeedUptoRoadSpeedLimit": 100,
-  "AutoTurnControl": 2,
-  "CruiseSpeedUnit": 5,
-  "CruiseSpeedUnitBasic": 5,
-  "DisableDM": 1,
-  "DriverMonitoringEnabled": False,
-  "HotspotOnBoot": 1,
-  "LaneChangeBsd": 1,
-  "LaneLineCheck": 1,
-  "LongitudinalPersonality": 2,
-  "LongitudinalPersonalityMax": 4,
-  "MyDrivingMode": 1,
-  "NNFF": 1,
-  "OnnxBsdThreshold": 45,
-  "ShowPathColor": 12,
-  "ShowPathColorCruiseOff": 1,
-  "SoundVolumeAdjustEngage": 120,
-  "StopDistanceCarrot": 600,
-  "TFollowDecelBoost": 50,
-  "TFollowGap1": 100,
-  "TFollowGap2": 110,
-  "TFollowGap3": 130,
-  "TFollowGap4": 150,
-  "TurnSpeedControlMode": 2,
-  "UseLaneLineCurveSpeed": 20,
-  "UseLaneLineSpeed": 30,
-  "VEgoStopping": 75,
-}
+# Keep global defaults empty so non-matching vehicles always use stock defaults.
+GLOBAL_DEFAULTS: dict[str, Any] = {}
 
 # Vehicle-specific tuning & hardware defaults keyed by canonical profile ID.
 CAR_PROFILE_ALIASES: dict[str, str] = {
@@ -62,8 +24,26 @@ CAR_PROFILE_ALIASES: dict[str, str] = {
   "HYUNDAI SANTA FE 2019-20": "HYUNDAI_SANTA_FE",
 }
 
+# Privacy-safe SHA-256 prefix (16 hex chars) of owner vehicle VIN -> profile ID.
+CAR_PROFILE_VIN_HASHES: dict[str, str] = {
+  "c1c0605291078b71": "HYUNDAI_SANTA_FE",
+}
+
 CAR_PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
   "HYUNDAI_SANTA_FE": {
+    "AutoCruiseControl": 1,
+    "AutoCurveSpeedFactor": 150,
+    "AutoEngage": 2,
+    "AutoGasTokSpeed": 30,
+    "AutoNaviCountDownMode": 0,
+    "AutoNaviSpeedCtrlEnd": 10,
+    "AutoNaviSpeedCtrlMode": 3,
+    "AutoNaviSpeedDecelRate": 80,
+    "AutoNaviSpeedSafetyFactor": 100,
+    "AutoRoadSpeedAdjust": -1,
+    "AutoRoadSpeedLimitOffset": 0,
+    "AutoSpeedUptoRoadSpeedLimit": 100,
+    "AutoTurnControl": 2,
     "CruiseEcoControl": 0,
     "CruiseMaxVals0": 110,
     "CruiseMaxVals1": 120,
@@ -72,9 +52,15 @@ CAR_PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
     "CruiseMaxVals4": 45,
     "CruiseMaxVals5": 30,
     "CruiseMaxVals6": 25,
+    "CruiseSpeedUnit": 5,
+    "CruiseSpeedUnitBasic": 5,
+    "DisableDM": 1,
+    "DriverMonitoringEnabled": False,
     "EnableCornerRadar": 2,
     "EnableEscc": 1,
     "EnableRadarTracks": 3,
+    "LaneChangeBsd": 1,
+    "LaneLineCheck": 1,
     "LatMpcAccelCost": 30,
     "LatMpcInputOffset": 0,
     "LatMpcPathCost": 350,
@@ -85,6 +71,26 @@ CAR_PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
     "LateralTorqueKd": 6,
     "LateralTorqueKf": 94,
     "LateralTorqueKpV": 72,
+    "LongitudinalPersonality": 2,
+    "LongitudinalPersonalityMax": 4,
+    "MyDrivingMode": 1,
+    "NNFF": 1,
+    "OnnxBsdThreshold": 45,
+    "ShowPathColor": 12,
+    "ShowPathColorCruiseOff": 1,
+    "ShowPathMode": 16,
+    "ShowPathModeLane": 16,
+    "SoundVolumeAdjustEngage": 120,
+    "StopDistanceCarrot": 600,
+    "TFollowDecelBoost": 50,
+    "TFollowGap1": 100,
+    "TFollowGap2": 110,
+    "TFollowGap3": 130,
+    "TFollowGap4": 150,
+    "TurnSpeedControlMode": 2,
+    "UseLaneLineCurveSpeed": 20,
+    "UseLaneLineSpeed": 0,
+    "VEgoStopping": 75,
   },
 }
 
@@ -170,6 +176,14 @@ def _match_profile(name: str) -> str | None:
   return CAR_PROFILE_ALIASES.get(key)
 
 
+def _match_vin(vin: str) -> str | None:
+  cleaned = vin.strip()
+  if not cleaned:
+    return None
+  digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+  return CAR_PROFILE_VIN_HASHES.get(digest)
+
+
 def detect_car_profile(params: Any) -> str | None:
   """Return canonical vehicle profile ID if the device matches one, else None."""
   for key in ("CarSelected3", "CarName"):
@@ -191,6 +205,9 @@ def detect_car_profile(params: Any) -> str | None:
       from openpilot.cereal import car
       with car.CarParams.from_bytes(cp_bytes) as cp:
         profile = _match_profile(str(cp.carFingerprint))
+        if profile is not None:
+          return profile
+        profile = _match_vin(str(getattr(cp, "carVin", "")))
         if profile is not None:
           return profile
     except Exception:
