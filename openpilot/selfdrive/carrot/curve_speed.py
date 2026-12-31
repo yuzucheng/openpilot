@@ -15,13 +15,14 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 
 NO_LIMIT_KPH = 250.0
 MIN_MODEL_SPEED = 3.0
-MIN_CURVE_CURVATURE = 0.0025  # R > 400 m wide highway bends do not trigger slowdown
+MIN_CURVE_CURVATURE = 0.0018  # R > 555 m very gentle highway bends do not trigger slowdown
 MAX_MODEL_TIME = 8.0
 MAX_PREVIEW_DISTANCE = 240.0
 TARGET_LAT_ACCEL = 1.9
+TARGET_LAT_ACCEL_HIGH_SPEED = 1.58  # SP-style conservative lateral accel at >= 100 km/h
 APPROACH_DECEL = 0.60
 APPROACH_JERK = 0.8
-RESPONSE_TIME = 1.85
+RESPONSE_TIME = 2.15
 RELEASE_HOLD = 0.35
 GEOMETRY_RELEASE_WINDOW = 0.25
 GEOMETRY_MIN_SPAN = 0.20
@@ -71,7 +72,10 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
   response_time = RESPONSE_TIME + (max(0.0, a_ego) + APPROACH_DECEL) / (2.0 * APPROACH_JERK)
   response_distance = v_ego * response_time
   floor_ms = max(5.0, lower_limit_kph) * ratio / 3.6
-  lateral_budget = TARGET_LAT_ACCEL / float(np.clip(sensitivity, 0.5, 3.0))
+  # SP-style speed-dependent lateral accel budget: 1.9 m/s^2 at <= 75 km/h -> 1.58 m/s^2 at >= 108 km/h
+  hi_spd_frac = float(np.clip((v_ego - 21.0) / 9.0, 0.0, 1.0))
+  base_lat_accel = TARGET_LAT_ACCEL + hi_spd_frac * (TARGET_LAT_ACCEL_HIGH_SPEED - TARGET_LAT_ACCEL)
+  lateral_budget = base_lat_accel / float(np.clip(sensitivity, 0.5, 3.0))
   best = CurveSpeed()
   found_valid = False
   for i in range(len(distance)):

@@ -25,6 +25,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.low_speed_turn_guard import adjust_low_speed_turn_curvature
+from openpilot.selfdrive.controls.lib.laneless_curve_guard import LanelessCurveGuard
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
@@ -109,6 +110,7 @@ class Controls:
     elif self.CP.lateralTuning.which() == 'torque':
       self.LaC = LatControlTorque(self.CP, self.CI)
     self.carrot_controls = CarrotControls(self.CP)
+    self.laneless_curve_guard = LanelessCurveGuard(DT_CTRL)
 
   def update(self):
     self.sm.update(15)
@@ -220,6 +222,7 @@ class Controls:
       return alpha * val + (1 - alpha) * prev_val
 
     if not CC.latActive:
+      self.laneless_curve_guard.reset()
       new_desired_curvature = self.curvature
     elif self.is_vw_meb:
       # VW MEB(ID.4/ID.5): 기본은 레인리스(raw 모델곡률 = infiniteCable2 동일).
@@ -239,9 +242,11 @@ class Controls:
         new_desired_curvature = smooth_value(curvature, self.desired_curvature, lat_smooth_seconds)
     else:
       raw_curv = float(model_v2.action.desiredCurvature)
-      adj_curv, smooth_tau, _ = adjust_low_speed_turn_curvature(
+      adj_curv, smooth_tau, low_spd_trig = adjust_low_speed_turn_curvature(
         model_v2.position.x, model_v2.position.y, CS.vEgo, raw_curv
       )
+      if not low_spd_trig:
+        adj_curv, _ = self.laneless_curve_guard.apply(model_v2, CS, adj_curv)
       new_desired_curvature = smooth_value(adj_curv, self.desired_curvature, smooth_tau)
 
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
