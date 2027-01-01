@@ -43,16 +43,20 @@ def test_straight_road_anti_right_bias_and_path_offset():
   # Straight road (curv=0), car drifted +0.30m right: y_left=-2.10, y_right=+1.50
   m = _make_model(-2.10, 1.50, p_left=0.85, p_right=0.85, curv=0.0)
   cs = _make_cs(100.0)
-  for _ in range(30):
+  for _ in range(60):
     out_zero, mode = g.apply(m, cs, 0.0008, poll_vision=False, path_offset_m=0.0)
   assert mode == "straight_center"
   assert out_zero < 0.0002  # actively counteracts rightward model drift
 
   g2 = LanelessCurveGuard(dt=0.05)
+  m_center = _make_model(-1.80, 1.80, p_left=0.85, p_right=0.85, curv=0.0)
   for _ in range(30):
-    out_left, mode2 = g2.apply(m, cs, 0.0008, poll_vision=False, path_offset_m=-0.10)
-  assert mode2 == "straight_center"
-  assert out_left < out_zero  # negative PathOffset pulls further left
+    out_center, mode2 = g2.apply(m_center, cs, 0.0, poll_vision=False, path_offset_m=0.0)
+  g3 = LanelessCurveGuard(dt=0.05)
+  for _ in range(30):
+    out_left, mode3 = g3.apply(m_center, cs, 0.0, poll_vision=False, path_offset_m=-0.10)
+  assert mode2 == "straight_center" and mode3 == "straight_center"
+  assert out_left < out_center - 1e-4  # negative PathOffset pulls further left
 
 
 def test_straight_road_low_confidence_no_intervention():
@@ -134,3 +138,42 @@ def test_evasive_obstacle_avoidance_yields_even_if_cone_missed():
   out, mode = g.apply(m, cs, -0.004, poll_vision=False)
   assert mode == "evasive_cutout"
   assert out == -0.004
+
+
+def test_lane_drop_smooth_fadeout_no_step_jump():
+  g = LanelessCurveGuard(dt=0.01)
+  m_good = _make_model(-2.15, 1.45, p_left=0.9, p_right=0.9, curv=0.0)
+  cs = _make_cs(100.0)
+  for _ in range(150):
+    prev_out, mode = g.apply(m_good, cs, 0.0, poll_vision=False)
+  assert mode == "straight_center"
+  assert prev_out < -0.0004
+
+  # Sudden 1-frame lane-line confidence drop must NOT snap back to 0 in one tick
+  m_drop = _make_model(-2.15, 1.45, p_left=0.3, p_right=0.3, curv=0.0)
+  drop_out, drop_mode = g.apply(m_drop, cs, 0.0, poll_vision=False)
+  assert drop_mode == "unclear_or_wide"
+  assert abs(drop_out - prev_out) < 1e-4  # jerk-limited smooth fadeout
+
+
+def test_high_lane_std_attenuates_correction():
+  g = LanelessCurveGuard(dt=0.05)
+  m = _make_model(-2.15, 1.45, p_left=0.9, p_right=0.9, curv=0.0)
+  m.laneLineStds = [0.1, 0.35, 0.35, 0.1]  # noisy/blurry lines -> std_w == 0
+  cs = _make_cs(90.0)
+  for _ in range(20):
+    out, _ = g.apply(m, cs, 0.0, poll_vision=False)
+  assert abs(out) < 1e-6
+
+
+def test_high_speed_slew_rate_limits_lateral_jerk():
+  g = LanelessCurveGuard(dt=0.01)
+  m = _make_model(-2.30, 1.30, p_left=0.95, p_right=0.95, curv=0.0)
+  cs = _make_cs(100.0)
+  prev = 0.0
+  v = 100.0 / 3.6
+  for _ in range(50):
+    out, _ = g.apply(m, cs, 0.0, poll_vision=False)
+    jerk = abs(out - prev) * v * v / 0.01
+    assert jerk <= 0.76  # strictly bounded by CORR_MAX_JERK_MS3 (0.75 m/s^3)
+    prev = out

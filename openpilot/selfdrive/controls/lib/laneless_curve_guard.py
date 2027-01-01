@@ -27,29 +27,67 @@ MAX_PATH_OFFSET_M = 0.35
 EVASIVE_MODEL_DEV_M = 0.60     # yield immediately if E2E model deliberately steers >0.60m off centerline ahead (obstacle avoidance)
 
 STRAIGHT_DEADBAND_M = 0.04
-STRAIGHT_KP = 0.0045
-STRAIGHT_KI = 0.0035
-STRAIGHT_KD = 0.075
-STRAIGHT_MAX_CORR = 0.0026
-STRAIGHT_SMOOTH_TAU = 0.20
+STRAIGHT_KP = 0.0042
+STRAIGHT_KI = 0.0032
+STRAIGHT_KD = 0.045
+STRAIGHT_MAX_CORR = 0.0025
+STRAIGHT_SMOOTH_TAU = 0.28
 
 CENTER_DEADBAND_M = 0.05
-CENTER_KP = 0.0052
-CENTER_KI = 0.0032
-CENTER_KD = 0.075
+CENTER_KP = 0.0050
+CENTER_KI = 0.0030
+CENTER_KD = 0.052
 CENTER_MAX_CORR = 0.0032
 CENTER_MAX_REDUCE_FRAC = 0.50
+CENTER_SMOOTH_TAU = 0.25
 
 NUDGE_DEADBAND_M = 0.05
-NUDGE_KP = 0.0045
-NUDGE_KI = 0.0025
-NUDGE_KD = 0.070
+NUDGE_KP = 0.0042
+NUDGE_KI = 0.0022
+NUDGE_KD = 0.045
 NUDGE_MAX_CORR = 0.0030
+NUDGE_SMOOTH_TAU = 0.30
 
 INTEGRAL_MAX_CORR = 0.0022
 
+# Input low-pass filtering & MPC-like lateral jerk slew-rate limiting
+OFFSET_FILT_TAU = 0.12         # filters 20 Hz lane-line lateral jitter
+PSI_FILT_TAU = 0.18            # filters 20 Hz heading-slope noise before D term
+CURV_FILT_TAU = 0.25           # filters quadratic curvature noise so straight roads stay straight
+CORR_MAX_JERK_MS3 = 0.75       # smooth build-up jerk (m/s^3)
+UNWIND_MAX_JERK_MS3 = 1.40     # crisp release / S-curve reversal jerk (m/s^3)
+FADEOUT_MAX_JERK_MS3 = 0.80    # smooth fade-out jerk when lanes become unclear/wide
+LANE_STD_GOOD = 0.15           # borrowed from lane_planner_2.py laneLineStds attenuation
+LANE_STD_BAD = 0.30
+
 VISION_STATE_PATH = "/dev/shm/c3_vision_state.json"
 VISION_FRESH_NS = 2_200_000_000
+
+
+def _lerp_clamp(val: float, x0: float, x1: float, y0: float, y1: float) -> float:
+  if x1 == x0:
+    return y1
+  t = (val - x0) / (x1 - x0)
+  if t <= 0.0:
+    return y0
+  if t >= 1.0:
+    return y1
+  return y0 + t * (y1 - y0)
+
+
+def _soft_deadband(err: float, deadband: float) -> float:
+  """C1-continuous deadband: zero below 0.5*db, quadratic ramp to 1.5*db, linear above."""
+  a = abs(err)
+  if deadband <= 1e-6:
+    return err
+  lo = 0.5 * deadband
+  hi = 1.5 * deadband
+  if a <= lo:
+    return 0.0
+  if a < hi:
+    d = a - lo
+    return math.copysign(0.5 * d * d / deadband, err)
+  return math.copysign(a - deadband, err)
 
 
 def _fit_quad_origin(xs, ys):
@@ -152,12 +190,20 @@ class LanelessCurveGuard:
     self._heavy_right = False
     self._cone_ahead = False
     self._target_offset_filt = 0.0
+    self._offset_filt = 0.0
+    self._psi_filt = 0.0
+    self._curv_filt = 0.0
+    self._geom_initialized = False
     self._corr_filt = 0.0
     self._i_term = 0.0
     self.last_mode = "init"
 
   def reset(self):
     self._target_offset_filt = 0.0
+    self._offset_filt = 0.0
+    self._psi_filt = 0.0
+    self._curv_filt = 0.0
+    self._geom_initialized = False
     self._corr_filt = 0.0
     self._i_term = 0.0
     self.last_mode = "reset"
@@ -186,6 +232,25 @@ class LanelessCurveGuard:
     alpha = 1.0 - math.exp(-self.dt / tau) if tau > 0.0 else 1.0
     return prev + alpha * (target - prev)
 
+  def _smooth_slew(self, prev: float, target: float, tau: float, v_ego: float, max_jerk: float) -> float:
+    """First-order filter followed by speed-scaled lateral jerk (slew-rate) limit."""
+    nxt = self._smooth(prev, target, tau)
+    v_eff = max(v_ego, 10.0)
+    max_dk = (max_jerk / (v_eff * v_eff)) * self.dt
+    dk = nxt - prev
+    if dk > max_dk:
+      return prev + max_dk
+    if dk < -max_dk:
+      return prev - max_dk
+    return nxt
+
+  def _fade_out(self, v_ego: float, mode: str) -> tuple[float, str]:
+    self._target_offset_filt = self._smooth(self._target_offset_filt, 0.0, 0.35)
+    self._corr_filt = self._smooth_slew(self._corr_filt, 0.0, 0.25, v_ego, FADEOUT_MAX_JERK_MS3)
+    self._i_term = self._smooth(self._i_term, 0.0, 1.50)
+    self.last_mode = mode
+    return self._corr_filt, mode
+
   def apply(self, model_v2, CS, raw_curv: float, *, poll_vision: bool = True, path_offset_m: float = 0.0) -> tuple[float, str]:
     if poll_vision:
       self._poll_vision_state()
@@ -209,24 +274,20 @@ class LanelessCurveGuard:
       self._target_offset_filt = self._smooth(self._target_offset_filt, 0.0, 0.25)
       self._corr_filt = self._smooth(self._corr_filt, 0.0, 0.15)
       self._i_term = self._smooth(self._i_term, 0.0, 0.30)
+      self._geom_initialized = False
       self.last_mode = "cutout"
       return raw_curv, self.last_mode
 
     geom = _sample_lane_geom(getattr(model_v2, "laneLines", None), getattr(model_v2, "laneLineProbs", None))
     if geom is None:
-      self._corr_filt = self._smooth(self._corr_filt, 0.0, 0.20)
-      self._i_term = self._smooth(self._i_term, 0.0, 0.40)
-      self.last_mode = "no_lanes"
-      return raw_curv, self.last_mode
+      corr, mode = self._fade_out(v_ego, "no_lanes")
+      return raw_curv + corr, mode
 
     y_left, y_right, p_left, p_right, psi_err, lane_curv, yc_12m = geom
     lane_w = y_right - y_left
     if not (MIN_LANE_WIDTH <= lane_w <= MAX_LANE_WIDTH) or p_left < MIN_LANE_PROB or p_right < MIN_LANE_PROB:
-      self._target_offset_filt = self._smooth(self._target_offset_filt, 0.0, 0.30)
-      self._corr_filt = self._smooth(self._corr_filt, 0.0, 0.20)
-      self._i_term = self._smooth(self._i_term, 0.0, 0.40)
-      self.last_mode = "unclear_or_wide"
-      return raw_curv, self.last_mode
+      corr, mode = self._fade_out(v_ego, "unclear_or_wide")
+      return raw_curv + corr, mode
 
     # Evasive-maneuver protection: if E2E model deliberately plans >0.60m off the
     # lane centerline 12m ahead on a straight (or away from curve apex), yield
@@ -242,11 +303,36 @@ class LanelessCurveGuard:
           self._target_offset_filt = self._smooth(self._target_offset_filt, 0.0, 0.20)
           self._corr_filt = self._smooth(self._corr_filt, 0.0, 0.15)
           self._i_term = self._smooth(self._i_term, 0.0, 0.25)
+          self._geom_initialized = False
           self.last_mode = "evasive_cutout"
           return raw_curv, self.last_mode
 
     # Current car offset in lane (+ right of center, - left of center)
-    car_offset = -0.5 * (y_left + y_right)
+    raw_car_offset = -0.5 * (y_left + y_right)
+    if not self._geom_initialized:
+      self._offset_filt = raw_car_offset
+      self._psi_filt = psi_err
+      self._curv_filt = lane_curv
+      self._geom_initialized = True
+    else:
+      self._offset_filt = self._smooth(self._offset_filt, raw_car_offset, OFFSET_FILT_TAU)
+      self._psi_filt = self._smooth(self._psi_filt, psi_err, PSI_FILT_TAU)
+      self._curv_filt = self._smooth(self._curv_filt, lane_curv, CURV_FILT_TAU)
+    car_offset = self._offset_filt
+    psi_smooth = self._psi_filt
+    curv_smooth = self._curv_filt
+
+    # Continuous confidence weight borrowed from lane_planner_2.py:
+    # attenuates cleanly when laneLineStds rises (noisy/faded lines) or lane widens near exits.
+    lane_stds = getattr(model_v2, "laneLineStds", None)
+    std_w = 1.0
+    if lane_stds is not None and len(lane_stds) >= 3:
+      max_std = max(float(lane_stds[1]), float(lane_stds[2]))
+      std_w = _lerp_clamp(max_std, LANE_STD_GOOD, LANE_STD_BAD, 1.0, 0.0)
+    width_w = min(
+      _lerp_clamp(lane_w, MIN_LANE_WIDTH, MIN_LANE_WIDTH + 0.20, 0.0, 1.0),
+      _lerp_clamp(lane_w, MAX_LANE_WIDTH - 0.35, MAX_LANE_WIDTH, 1.0, 0.0),
+    )
 
     # Priority 2: Heavy-vehicle lateral avoidance (with blindspot guard on target side)
     left_bs = bool(getattr(CS, "leftBlindspot", False) or getattr(CS, "leftBlindspotOem", False) or getattr(CS, "leftBlindspotOnnx", False))
@@ -263,49 +349,57 @@ class LanelessCurveGuard:
       heavy_target = -min(MAX_HEAVY_SHIFT, max_safe_shift)
       heavy_active = (base_offset - heavy_target) > 0.05
 
-    self._target_offset_filt = self._smooth(self._target_offset_filt, heavy_target, 0.8)
+    self._target_offset_filt = self._smooth(self._target_offset_filt, heavy_target, 1.0)
 
+    min_prob = min(p_left, p_right)
     if heavy_active or abs(self._target_offset_filt - base_offset) > 0.04:
       mode = "nudge"
       target_offset = self._target_offset_filt
       deadband = NUDGE_DEADBAND_M
-      kp, ki, kd, max_corr, smooth_tau = NUDGE_KP, NUDGE_KI, NUDGE_KD, NUDGE_MAX_CORR, 0.20
-    elif abs(lane_curv) >= MIN_CURVE_CURV:
-      # Priority 3: All-speed clear-lane curve centering (triggered by true road curvature)
+      kp, ki, kd, max_corr, smooth_tau = NUDGE_KP, NUDGE_KI, NUDGE_KD, NUDGE_MAX_CORR, NUDGE_SMOOTH_TAU
+      prob_w = _lerp_clamp(min_prob, MIN_LANE_PROB, 0.80, 0.25, 1.0)
+    elif abs(curv_smooth) >= MIN_CURVE_CURV:
+      # Priority 3: All-speed clear-lane curve centering (triggered by filtered road curvature)
       mode = "center"
       target_offset = base_offset
       deadband = CENTER_DEADBAND_M
-      kp, ki, kd, max_corr, smooth_tau = CENTER_KP, CENTER_KI, CENTER_KD, CENTER_MAX_CORR, 0.20
-    elif p_left >= STRAIGHT_MIN_LANE_PROB and p_right >= STRAIGHT_MIN_LANE_PROB:
+      kp, ki, kd, max_corr, smooth_tau = CENTER_KP, CENTER_KI, CENTER_KD, CENTER_MAX_CORR, CENTER_SMOOTH_TAU
+      prob_w = _lerp_clamp(min_prob, MIN_LANE_PROB, 0.80, 0.25, 1.0)
+    elif min_prob >= STRAIGHT_MIN_LANE_PROB:
       # Priority 4: Gentle straight-road anti-bias centering (eliminates model right-drift
       # while keeping PathOffset effective and immediately yielding on unclear/workzone roads)
       mode = "straight_center"
       target_offset = base_offset
       deadband = STRAIGHT_DEADBAND_M
       kp, ki, kd, max_corr, smooth_tau = STRAIGHT_KP, STRAIGHT_KI, STRAIGHT_KD, STRAIGHT_MAX_CORR, STRAIGHT_SMOOTH_TAU
+      prob_w = _lerp_clamp(min_prob, STRAIGHT_MIN_LANE_PROB, 0.85, 0.20, 1.0)
     else:
-      self._corr_filt = self._smooth(self._corr_filt, 0.0, 0.25)
-      self._i_term = self._smooth(self._i_term, 0.0, 0.50)
-      self.last_mode = "straight"
-      return raw_curv + self._corr_filt, self.last_mode
+      corr, mode_out = self._fade_out(v_ego, "straight")
+      return raw_curv + corr, mode_out
+
+    conf_w = prob_w * std_w * width_w
+    if conf_w <= 0.02:
+      corr, mode_out = self._fade_out(v_ego, mode)
+      return raw_curv + corr, mode_out
 
     err = target_offset - car_offset  # > 0 steer right (+curv), < 0 steer left (-curv)
-    if abs(err) <= deadband:
-      eff_err = 0.0
-    else:
-      eff_err = math.copysign(abs(err) - deadband, err)
+    eff_err = _soft_deadband(err, deadband)
+    if eff_err != 0.0:
       # Fast unwind if integral opposes current error (e.g. S-curve reversal)
       if eff_err * self._i_term < 0.0:
         self._i_term = self._smooth(self._i_term, 0.0, 0.20)
-      self._i_term = max(-INTEGRAL_MAX_CORR, min(INTEGRAL_MAX_CORR, self._i_term + ki * eff_err * self.dt))
+      self._i_term = max(-INTEGRAL_MAX_CORR, min(INTEGRAL_MAX_CORR, self._i_term + ki * conf_w * eff_err * self.dt))
 
-    raw_corr = kp * eff_err + self._i_term - kd * psi_err
+    raw_corr = conf_w * (kp * eff_err - kd * psi_smooth) + self._i_term * conf_w
     raw_corr = max(-max_corr, min(max_corr, raw_corr))
 
-    # In pure curve-centering mode, never invert the turn direction (max 50% reduction)
-    if mode == "center" and raw_corr * raw_curv < 0.0:
+    # In genuine curves, never invert the turn direction (max 50% reduction of raw_curv)
+    if mode == "center" and abs(curv_smooth) >= 0.0008 and raw_curv * curv_smooth > 0.0 and raw_corr * raw_curv < 0.0:
       raw_corr = math.copysign(min(abs(raw_corr), CENTER_MAX_REDUCE_FRAC * abs(raw_curv)), raw_corr)
 
-    self._corr_filt = self._smooth(self._corr_filt, raw_corr, smooth_tau)
+    # Gentle build-up jerk, crisp release / S-curve unwind jerk
+    is_unwinding = (abs(raw_corr) < abs(self._corr_filt)) or (raw_corr * self._corr_filt < 0.0)
+    jerk_lim = UNWIND_MAX_JERK_MS3 if is_unwinding else CORR_MAX_JERK_MS3
+    self._corr_filt = self._smooth_slew(self._corr_filt, raw_corr, smooth_tau, v_ego, jerk_lim)
     self.last_mode = mode
     return raw_curv + self._corr_filt, mode
