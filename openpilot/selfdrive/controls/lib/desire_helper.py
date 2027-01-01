@@ -285,23 +285,38 @@ class DesireHelper:
   def _update_atc_blinker(self, carrotMan, driver_blinker_state, remote=None):
     atc_type = carrotMan.atcType
     atc_blinker_state = BLINKER_NONE
+    app_cmd_active = False
+
+    # Process new non-Tesla LANECHANGE commands even while a previous pulse is active,
+    # so keepalive refreshes seamlessly (no 1-frame drop/atcType hijack) and CANCEL takes effect immediately.
+    if not self.tesla_auto_signals and carrotMan.carrotCmdIndex != self.carrot_cmd_index_last and carrotMan.carrotCmd == "LANECHANGE":
+      self.carrot_cmd_index_last = carrotMan.carrotCmdIndex
+      arg = str(carrotMan.carrotArg or "").upper()
+      if arg in ("LEFT", "FORCELEFT"):
+        self.carrot_lane_change_count = round(0.6 / DT_MDL)
+        self.carrot_force_lane_change = (arg == "FORCELEFT")
+        self.carrot_blinker_state = BLINKER_LEFT
+      elif arg in ("RIGHT", "FORCERIGHT"):
+        self.carrot_lane_change_count = round(0.6 / DT_MDL)
+        self.carrot_force_lane_change = (arg == "FORCERIGHT")
+        self.carrot_blinker_state = BLINKER_RIGHT
+      elif arg in ("CANCEL", "NONE"):
+        self.carrot_lane_change_count = 0
+        self.carrot_force_lane_change = False
+        self.carrot_blinker_state = BLINKER_NONE
 
     # 유지 카운트는 DesireHelper에서 관리
     if self.tesla_auto_signals and self._auto_app_direction:
       atc_blinker_state = self._auto_app_direction
+      app_cmd_active = True
     elif self.carrot_lane_change_count > 0:
       atc_blinker_state = self.carrot_blinker_state
+      app_cmd_active = True
     elif not self.tesla_auto_signals and remote in ('laneLeft', 'laneRight'):
-      self.carrot_lane_change_count = int(0.2 / DT_MDL)
+      self.carrot_lane_change_count = round(0.6 / DT_MDL)
       self.carrot_blinker_state = BLINKER_LEFT if remote == 'laneLeft' else BLINKER_RIGHT
       atc_blinker_state = self.carrot_blinker_state
-    elif not self.tesla_auto_signals and carrotMan.carrotCmdIndex != self.carrot_cmd_index_last and carrotMan.carrotCmd == "LANECHANGE":
-      self.carrot_cmd_index_last = carrotMan.carrotCmdIndex
-      self.carrot_lane_change_count = int(0.2 / DT_MDL)
-      # carrotArg 增加 FORCELEFT/FORCERIGHT：同样是一次左/右变道，只是跳过最低变道车速。
-      self.carrot_force_lane_change = carrotMan.carrotArg in ("FORCELEFT", "FORCERIGHT")
-      self.carrot_blinker_state = BLINKER_LEFT if carrotMan.carrotArg in ("LEFT", "FORCELEFT") else BLINKER_RIGHT
-      atc_blinker_state = self.carrot_blinker_state
+      app_cmd_active = True
     elif atc_type in ("turn left", "turn right"):
       if self.atc_active != 2:
         atc_blinker_state = BLINKER_LEFT if atc_type == "turn left" else BLINKER_RIGHT
@@ -333,8 +348,8 @@ class DesireHelper:
       atc_blinker_state = BLINKER_NONE
       atc_desire_enabled = False
 
-    # 타입 변경 1프레임 무시
-    if self.atc_type != atc_type and not (self.tesla_auto_signals and self._auto_app_direction):
+    # 타입 변경 1프레임 무시 (only for C3 native atcType, never suppress active App LANECHANGE commands)
+    if self.atc_type != atc_type and not app_cmd_active:
       atc_desire_enabled = False
     self.atc_type = atc_type
 
@@ -345,9 +360,15 @@ class DesireHelper:
     if new_command:
       # Consume even rejected commands: recovery must never execute an old App action.
       self.carrot_cmd_index_last = carrot_man.carrotCmdIndex
+    arg = str(carrot_man.carrotArg or "").upper() if new_command else ""
+    if new_command and arg in ("CANCEL", "NONE"):
+      if self._auto_app_direction and not driver_st:
+        self._set_lane_change_off(LC_EXIT_APP_EXPIRED)
+      self._auto_app_direction = BLINKER_NONE
+      return
     requested = (BLINKER_LEFT if remote == "laneLeft" else BLINKER_RIGHT if remote == "laneRight" else
-                 BLINKER_LEFT if new_command and carrot_man.carrotArg == "LEFT" else
-                 BLINKER_RIGHT if new_command and carrot_man.carrotArg == "RIGHT" else BLINKER_NONE)
+                 BLINKER_LEFT if new_command and arg in ("LEFT", "FORCELEFT") else
+                 BLINKER_RIGHT if new_command and arg in ("RIGHT", "FORCERIGHT") else BLINKER_NONE)
     waiting = self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange)
     now = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
     permitted = (lateral_active and carstate.canValid and not carstate.trailerConnected and

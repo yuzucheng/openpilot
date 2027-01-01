@@ -215,6 +215,7 @@ class CarrotServ:
     self.carrot_navi_off_route = False
     self.carrot_navi_traffic_active = False
     self.carrot_navi_control = None
+    self.carrot_navi_lane_count = 0
 
     self.debugText = ""
 
@@ -661,6 +662,12 @@ class CarrotServ:
     turn_type_mapping = {
       12: ("turn", "left", 1),
       16: ("turn", "sharp left", 1),
+      1000: ("turn", "slight left", 1),
+      1001: ("turn", "slight right", 2),
+      1002: ("fork", "slight left", 3),
+      1003: ("fork", "slight right", 4),
+      1006: ("off ramp", "left", 3),
+      1007: ("off ramp", "right", 4),
       13: ("turn", "right", 2),
       19: ("turn", "sharp right", 2),
       102: ("off ramp", "slight left", 3),
@@ -678,6 +685,7 @@ class CarrotServ:
       76: ("fork", "left", 3),
       118: ("fork", "left", 3),
       6: ("fork", "right", 4),
+      18: ("fork", "right", 4),
       43: ("fork", "right", 4),
       73: ("fork", "right", 4),
       74: ("fork", "right", 4),
@@ -1001,6 +1009,7 @@ class CarrotServ:
     self.carrot_navi_road_limit_valid = False
     self.carrot_navi_off_route = False
     self.carrot_navi_control = None
+    self.carrot_navi_lane_count = 0
     self._reset_carrot_navi_sequences("")
 
     self.nSdiType = self.nSdiBlockType = self.nSdiPlusType = self.nSdiPlusBlockType = -1
@@ -1208,6 +1217,7 @@ class CarrotServ:
 
     if navi.road_category is not None:
       self.roadcate = navi.road_category
+    self.carrot_navi_lane_count = int(getattr(navi, "lane_count", 0) or 0)
     self._apply_carrot_navi_guidance(navi, force=new_session or off_route_changed)
     if self.carrot_navi_has_control:
       self.active_count = 80
@@ -1276,8 +1286,20 @@ class CarrotServ:
     turn_dist_for_speed = self.autoTurnControlTurnEnd * turn_speed / 3.6 # 5
     fork_dist_for_speed = self.autoTurnControlTurnEnd * fork_speed / 3.6 # 5
     stop_dist_for_speed = 5
-    start_fork_dist = np.interp(self.nRoadLimitSpeed, [30, 50, 100], [160, 200, 350])
-    start_turn_dist = np.interp(self.nTBTNextRoadWidth, [5, 10], [43, 60])
+    # Dynamic speed- & lane-count-aware lead distances (replaces rigid limit-only table):
+    # - In slow traffic/jams on fast roads, avoid triggering ATC 350m out (improves passing efficiency).
+    # - At highway cruise speeds or on wide multi-lane roads (from carrotNavi laneCurrent), extend lead margin.
+    limit_ref = max(30.0, float(self.nRoadLimitSpeed))
+    eff_speed_kph = (0.65 * float(v_ego_kph) + 0.35 * limit_ref) if v_ego_kph > 5.0 else limit_ref
+    lane_count = getattr(self, "carrot_navi_lane_count", 0)
+    lane_bonus_m = max(0, min(3, lane_count - 2)) * 35.0 if lane_count >= 4 else 0.0
+    start_fork_dist = float(np.interp(eff_speed_kph, [30, 50, 75, 100, 120], [140, 185, 240, 320, 390])) + lane_bonus_m
+    speed_turn_dist = float(np.interp(max(0.0, float(v_ego_kph)), [15, 35, 60], [32, 46, 62]))
+    if self.nTBTNextRoadWidth > 0:
+      width_turn_dist = float(np.interp(self.nTBTNextRoadWidth, [5, 10], [43, 60]))
+      start_turn_dist = max(width_turn_dist, speed_turn_dist)
+    else:
+      start_turn_dist = speed_turn_dist
     turn_info_mapping = {
         1: {"type": "turn left", "speed": turn_speed, "dist": turn_dist_for_speed, "start": start_fork_dist},
         2: {"type": "turn right", "speed": turn_speed, "dist": turn_dist_for_speed, "start": start_fork_dist},
@@ -1309,16 +1331,17 @@ class CarrotServ:
         atc_type = "atc left" if atc_type == "turn left" else "atc right"
 
     if self.autoTurnMapChange > 0 and check_steer:
-      #print(f"x_dist_to_turn: {x_dist_to_turn}, atc_start_dist: {atc_start_dist}")
-      #print(f"atc_activate_count: {self.atc_activate_count}")
-      if self.atc_activate_count == 2:
-        self.carrotCmdIndex += 100
-        self.carrotCmd = "DISPLAY";
-        self.carrotArg = "MAP";
-      elif self.atc_activate_count == -50:
-        self.carrotCmdIndex += 100
-        self.carrotCmd = "DISPLAY";
-        self.carrotArg = "ROAD";
+      # Never overwrite a pending control command (LANECHANGE / SPEED) in the single carrotCmd slot.
+      cmd_busy = (self.carrotCmdIndex != self.carrotCmdIndex_last and self.carrotCmd in ("LANECHANGE", "SPEED"))
+      if not cmd_busy:
+        if self.atc_activate_count == 2:
+          self.carrotCmdIndex += 100
+          self.carrotCmd = "DISPLAY"
+          self.carrotArg = "MAP"
+        elif self.atc_activate_count == -50:
+          self.carrotCmdIndex += 100
+          self.carrotCmd = "DISPLAY"
+          self.carrotArg = "ROAD"
 
     if check_steer:
       if 0 <= x_dist_to_turn < atc_start_dist and atc_type in ["fork left", "fork right", "atc left", "atc right"]:

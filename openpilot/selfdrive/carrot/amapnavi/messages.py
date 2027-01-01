@@ -150,6 +150,7 @@ class NaviMessageBuilder:
         carrotMan = sm['carrotMan']
         msg["desire_speed"] = int(carrotMan.desiredSpeed)
         atc_type = carrotMan.atcType
+        msg["atc_type"] = atc_type
         road_name = carrotMan.szPosRoadName
         x_spd_type = carrotMan.xSpdType
         x_spd_dist = carrotMan.xSpdDist

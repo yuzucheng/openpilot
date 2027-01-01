@@ -91,6 +91,7 @@ class CarrotNaviControl:
   off_route: bool = False
   guidance_active: bool = False
   road_category: int | None = None
+  lane_count: int = 0
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:
@@ -279,6 +280,7 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
   lane = _get(data, "laneCurrent")
   lane_present, _ = _meta(lane)
   road_category = _int(lane, "roadCategory") if (lane_present and bool(_get(lane, "roadCategoryValid"))) else None
+  lane_count = max(0, _int(lane, "count")) if lane_present else 0
 
   return CarrotNaviControl(
     session_id=_text(data, "sessionId"),
@@ -291,4 +293,5 @@ def parse_carrot_navi_control(data: Any) -> CarrotNaviControl | None:
     off_route=off_route,
     guidance_active=guidance_active,
     road_category=road_category,
+    lane_count=lane_count,
   )
