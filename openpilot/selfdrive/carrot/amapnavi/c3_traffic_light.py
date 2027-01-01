@@ -98,9 +98,27 @@ TEMP_RESUME_C = 76.0
 HIGHWAY_SLEEP_MPS = 21.0  # > 75.6 km/h
 
 
+_SOC_THERM_PATHS = None
+
+
 def _read_max_soc_temp_c() -> float:
+  """读取真实 CPU/GPU SoC 温度，过滤 lmh-dcvs 等恒定 75°C 虚拟限频阈值区。"""
+  global _SOC_THERM_PATHS
+  if _SOC_THERM_PATHS is None:
+    paths = []
+    for z in glob.glob("/sys/class/thermal/thermal_zone*"):
+      try:
+        with open(os.path.join(z, "type"), "r") as f:
+          ztype = f.read().strip().lower()
+        if (ztype.startswith("cpu") or ztype.startswith("gpu")) and "step" not in ztype and "lowf" not in ztype:
+          tp = os.path.join(z, "temp")
+          if os.path.exists(tp):
+            paths.append(tp)
+      except Exception:
+        pass
+    _SOC_THERM_PATHS = paths or glob.glob("/sys/class/thermal/thermal_zone*/temp")
   max_c = 0.0
-  for p in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+  for p in _SOC_THERM_PATHS:
     try:
       with open(p, "r") as f:
         v = int(f.read().strip())

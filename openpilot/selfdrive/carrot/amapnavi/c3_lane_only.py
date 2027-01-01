@@ -31,6 +31,12 @@ _BIN_DIR = os.path.join(_BASE_DIR, "vision_bin")
 _LIB_PATH = os.path.join(_BIN_DIR, "libc3_vision.so")
 _MODEL_PATH = os.path.join(_BIN_DIR, "lane_mnn3.mnn")
 _CACHE_PATH = os.path.join(_BIN_DIR, "lane_mnn3.clcache")
+_DET13_MODEL_PATH = os.path.join(_BIN_DIR, "road_det_c3_416.mnn")
+_DET13_CACHE_PATH = os.path.join(_BIN_DIR, "road_det_c3_416.clcache")
+_SIGN_MODEL_PATH = os.path.join(_BIN_DIR, "china_signs_c3_640.mnn")
+_SIGN_CACHE_PATH = os.path.join(_BIN_DIR, "china_signs_c3_640.clcache")
+_SEG2_MODEL_PATH = os.path.join(_BIN_DIR, "road_seg_v2_416.mnn")
+_SEG2_CACHE_PATH = os.path.join(_BIN_DIR, "road_seg_v2_416.clcache")
 
 INPUT_SIZE = 416
 PROTO_SIZE = 104
@@ -38,24 +44,61 @@ NUM_ANCHORS = 3549
 NUM_CLASSES = 6
 OUT0_ELEMS = 42 * NUM_ANCHORS
 OUT1_ELEMS = 32 * PROTO_SIZE * PROTO_SIZE
+DET13_SLOT = 3
+DET13_OUT_ELEMS = 17 * NUM_ANCHORS
+SIGN_SLOT = 4
+SIGN_SIZE = 640
+SIGN_NUM_ANCHORS = 8400
+SIGN_OUT_ELEMS = 28 * SIGN_NUM_ANCHORS
+SEG2_SLOT = 5
+SEG2_CLASSES = 12
+SEG2_OUT_ELEMS = SEG2_CLASSES * INPUT_SIZE * INPUT_SIZE
+_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
+_IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
+
+SIGN_CLASSES = (
+  "speed_20", "speed_30", "speed_40", "speed_50", "speed_60",
+  "speed_70", "speed_80", "speed_90", "speed_100", "speed_120",
+  "speed_limit_end", "min_speed", "no_entry", "no_parking",
+  "no_turn_left", "no_turn_right", "no_u_turn", "no_passing",
+  "yield_stop", "pedestrian_warn", "school_warn", "keep_right",
+  "keep_left", "other_sign",
+)
 
 # 0, 2, 5 -> 实线 (1); 1 -> 虚线 (0); 3, 4 -> 忽略
 SOLID_CLASSES = (0, 2, 5)
 VALID_CLASSES = (0, 1, 2, 5)
 
-# 目标推理节拍：外置显卡 C3 ~1.5Hz (0.65s)，普通 C3 1.0Hz (1.0s) 减少对 modeld 干扰
-TARGET_PERIOD_EGPU_S = 0.65
-TARGET_PERIOD_STOCK_S = 1.00
+# 目标推理节拍：外置显卡 C3 ~2.5Hz (0.40s)，普通 C3 ~2.0Hz (0.50s，双模型共 ~100ms 仅占 ~20% GPU)
+TARGET_PERIOD_EGPU_S = 0.40
+TARGET_PERIOD_STOCK_S = 0.50
 TEMP_PAUSE_C = 82.0
-TEMP_RESUME_C = 78.0
+TEMP_RESUME_C = 76.0
 MIN_CAM_FRAMES_BEFORE_INIT = 10
 APP_OFFLINE_GRACE_S = 8.0
 APP_OFFLOAD_HOLD_S = 10.0
 
+_SOC_THERM_PATHS = None
+
 
 def _read_max_soc_temp_c() -> float:
+  """读取真实 CPU/GPU SoC 温度，过滤 lmh-dcvs 等恒定 75°C 虚拟限频阈值区。"""
+  global _SOC_THERM_PATHS
+  if _SOC_THERM_PATHS is None:
+    paths = []
+    for z in glob.glob("/sys/class/thermal/thermal_zone*"):
+      try:
+        with open(os.path.join(z, "type"), "r") as f:
+          ztype = f.read().strip().lower()
+        if (ztype.startswith("cpu") or ztype.startswith("gpu")) and "step" not in ztype and "lowf" not in ztype:
+          tp = os.path.join(z, "temp")
+          if os.path.exists(tp):
+            paths.append(tp)
+      except Exception:
+        pass
+    _SOC_THERM_PATHS = paths or glob.glob("/sys/class/thermal/thermal_zone*/temp")
   max_c = 0.0
-  for p in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+  for p in _SOC_THERM_PATHS:
     try:
       with open(p, "r") as f:
         v = int(f.read().strip())
@@ -201,6 +244,173 @@ def _postprocess_lane(out0: np.ndarray, out1: np.ndarray, conf_thr: float = 0.25
   return _pick_nearest(left_candidates), _pick_nearest(right_candidates), packed_lines
 
 
+def _postprocess_det13(raw_out: np.ndarray, conf_thr: float = 0.34, iou_thr: float = 0.45):
+  """解码 13 类统一检测模型 (YOLO11n 416x416 -> [l, t, r, b, score, clsId, ...])。
+  输出坐标直接对齐 sr-vision.js 的 0..416 满幅比例，零额外变换开销。
+  """
+  arr = raw_out.reshape(17, NUM_ANCHORS)
+  cls_scores = arr[4:, :]
+  cids = np.argmax(cls_scores, axis=0)
+  confs = cls_scores[cids, np.arange(NUM_ANCHORS)]
+  keep = np.flatnonzero(confs >= conf_thr)
+  if keep.size == 0:
+    return []
+  cx = arr[0, keep]
+  cy = arr[1, keep]
+  bw = arr[2, keep]
+  bh = arr[3, keep]
+  x1 = np.clip(cx - 0.5 * bw, 0.0, float(INPUT_SIZE))
+  y1 = np.clip(cy - 0.5 * bh, 0.0, float(INPUT_SIZE))
+  x2 = np.clip(cx + 0.5 * bw, 0.0, float(INPUT_SIZE))
+  y2 = np.clip(cy + 0.5 * bh, 0.0, float(INPUT_SIZE))
+  sc = confs[keep]
+  kc = cids[keep]
+  order = np.argsort(-sc)
+  kept = []
+  for oi in order:
+    bx1, by1, bx2, by2, s, c = float(x1[oi]), float(y1[oi]), float(x2[oi]), float(y2[oi]), float(sc[oi]), int(kc[oi])
+    if (bx2 - bx1) < 4.0 or (by2 - by1) < 4.0:
+      continue
+    dup = False
+    area_b = (bx2 - bx1) * (by2 - by1)
+    for px1, py1, px2, py2, _, pc in kept:
+      if pc != c:
+        continue
+      iw = max(0.0, min(bx2, px2) - max(bx1, px1))
+      ih = max(0.0, min(by2, py2) - max(by1, py1))
+      if iw > 0.0 and ih > 0.0:
+        inter = iw * ih
+        if inter / max(1e-5, area_b + (px2 - px1) * (py2 - py1) - inter) > iou_thr:
+          dup = True
+          break
+    if not dup:
+      kept.append((bx1, by1, bx2, by2, s, c))
+      if len(kept) >= 24:
+        break
+  flat = []
+  for bx1, by1, bx2, by2, s, c in kept:
+    flat.extend((round(bx1, 1), round(by1, 1), round(bx2, 1), round(by2, 1), round(s, 2), c))
+  return flat
+
+
+def _postprocess_signs(raw_out: np.ndarray, conf_thr: float = 0.40, iou_thr: float = 0.45):
+  """解码 24 类中国国标路牌/限速牌 (TT100K YOLO11n 640x640) -> sr-vision.js signs[]。"""
+  arr = raw_out.reshape(28, SIGN_NUM_ANCHORS)
+  cls_scores = arr[4:, :]
+  cids = np.argmax(cls_scores, axis=0)
+  confs = cls_scores[cids, np.arange(SIGN_NUM_ANCHORS)]
+  keep = np.flatnonzero(confs >= conf_thr)
+  if keep.size == 0:
+    return []
+  cx = arr[0, keep]
+  cy = arr[1, keep]
+  bw = arr[2, keep]
+  bh = arr[3, keep]
+  sc = confs[keep]
+  kc = cids[keep]
+  order = np.argsort(-sc)
+  kept = []
+  for oi in order:
+    x, y, w, h, s, c = float(cx[oi]), float(cy[oi]), float(bw[oi]), float(bh[oi]), float(sc[oi]), int(kc[oi])
+    if w < 7.0 or h < 7.0 or y > SIGN_SIZE * 0.72:
+      continue
+    x1, y1, x2, y2 = x - 0.5 * w, y - 0.5 * h, x + 0.5 * w, y + 0.5 * h
+    dup = False
+    area_b = w * h
+    for px1, py1, px2, py2, _, _, _ in kept:
+      iw = max(0.0, min(x2, px2) - max(x1, px1))
+      ih = max(0.0, min(y2, py2) - max(y1, py1))
+      if iw > 0.0 and ih > 0.0:
+        inter = iw * ih
+        if inter / max(1e-5, area_b + (px2 - px1) * (py2 - py1) - inter) > iou_thr:
+          dup = True
+          break
+    if not dup:
+      kept.append((x1, y1, x2, y2, x, s, c))
+      if len(kept) >= 8:
+        break
+  out = []
+  for x1, y1, x2, y2, x, s, c in kept:
+    kind = SIGN_CLASSES[c] if 0 <= c < len(SIGN_CLASSES) else "other_sign"
+    bw_px = max(7.0, x2 - x1)
+    # C3 IMX415 道路相机 f_640≈879px，标准国标标志牌直径 ~0.70m -> z≈615/bw_px
+    z_m = max(8.0, min(90.0, 615.0 / bw_px))
+    val = None
+    if kind.startswith("speed_") and kind != "speed_limit_end":
+      try:
+        val = int(kind.split("_")[1])
+      except Exception:
+        val = None
+    item = {
+      "kind": kind,
+      "side": "left" if x < SIGN_SIZE * 0.5 else "right",
+      "z": round(z_m, 1),
+      "p": round(s, 2),
+    }
+    if val is not None:
+      item["value"] = val
+    out.append(item)
+  return out
+
+
+def _px_y_to_ground_z(y_px: float) -> float:
+  """与 sr-vision.js estPos(rgb=true) 对齐的地面透视距离估算 (416x416 满幅)。"""
+  dy = max(8.0, (y_px - 186.0) / 1.60)
+  return max(2.5, min(85.0, 285.6 / dy))
+
+
+def _postprocess_marks(raw_out: np.ndarray) -> dict:
+  """解码 12 类道路标线语义分割 (RLMD MobileNetV3-LRASPP 416x416) -> sr-vision.js d.marks。
+  只处理 y>=192 路面区，节省 54% CPU argmax 开销。
+  """
+  y0 = 192
+  road_logits = raw_out.reshape(SEG2_CLASSES, INPUT_SIZE, INPUT_SIZE)[:, y0:, :]
+  pred = np.argmax(road_logits, axis=0)
+  marks = {}
+
+  # 5: 停止线
+  ys, _ = np.nonzero(pred == 5)
+  if ys.size >= 80:
+    y_stop = float(np.percentile(ys, 75)) + y0
+    marks["stopLineM"] = round(_px_y_to_ground_z(y_stop), 1)
+
+  # 6: 斑马线
+  ys, _ = np.nonzero(pred == 6)
+  if ys.size >= 350:
+    y_cw = float(np.percentile(ys, 80)) + y0
+    marks["crosswalkM"] = round(_px_y_to_ground_z(y_cw), 1)
+
+  # 7/8/9: 路面直行/左转/右转箭头
+  arrows = []
+  for cid, kind in ((7, "straight"), (8, "left"), (9, "right")):
+    ys, xs = np.nonzero(pred == cid)
+    if ys.size >= 140:
+      cy = float(np.median(ys)) + y0
+      cx = float(np.median(xs))
+      z_m = _px_y_to_ground_z(cy)
+      x_m = (cx - 208.0) * z_m / 204.0
+      lane_delta = max(-1, min(1, int(round(x_m / 3.5))))
+      arrows.append({"kind": kind, "z": round(z_m, 1), "laneDelta": lane_delta})
+  if arrows:
+    marks["roadArrows"] = arrows
+
+  # 10: 导流线 / 网格禁停区
+  ys, xs = np.nonzero(pred == 10)
+  if ys.size >= 260:
+    y_near = float(np.percentile(ys, 85)) + y0
+    y_far = float(np.percentile(ys, 15)) + y0
+    cx = float(np.median(xs))
+    z_near = _px_y_to_ground_z(y_near)
+    z_far = _px_y_to_ground_z(y_far)
+    marks["channelizing"] = [{
+      "side": "left" if cx < 208.0 else "right",
+      "z": round(z_near, 1),
+      "len": round(max(6.0, min(28.0, z_far - z_near)), 1),
+    }]
+
+  return marks
+
+
 class C3AdaptiveLaneWorker:
   """单模型自适应车道线推理工作线程，仅在 UsbGpuActive==1 时激活。"""
 
@@ -218,12 +428,25 @@ class C3AdaptiveLaneWorker:
     self._thermal_paused = False
     self._lib = None
     self._gpu_ready = False
+    self._det13_ready = False
+    self._sign_ready = False
+    self._seg2_ready = False
     self._init_failed_until = 0.0
     self._left_flt = _LaneFilter()
     self._right_flt = _LaneFilter()
     self._in_buf = np.empty((3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
     self._out0 = np.empty(OUT0_ELEMS, dtype=np.float32)
     self._out1 = np.empty(OUT1_ELEMS, dtype=np.float32)
+    self._det13_out = np.empty(DET13_OUT_ELEMS, dtype=np.float32)
+    self._sign_in_buf = np.empty((3, SIGN_SIZE, SIGN_SIZE), dtype=np.float32)
+    self._sign_out = np.empty(SIGN_OUT_ELEMS, dtype=np.float32)
+    self._seg2_in_buf = np.empty((3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
+    self._seg2_out = np.empty(SEG2_OUT_ELEMS, dtype=np.float32)
+    self._last_signs = []
+    self._last_sign_ms = 0
+    self._last_marks = {}
+    self._last_seg2_ms = 0
+    self._tick = 0
     self._thread = None
 
   def notify_app_poll(self, want_offload: bool, explicit_self_ok: bool = False):
@@ -312,6 +535,19 @@ class C3AdaptiveLaneWorker:
       ]
       lib.c3v_run.restype = ctypes.c_int
       lib.c3v_close.argtypes = [ctypes.c_int]
+      has_single = hasattr(lib, "c3v_init_single") and hasattr(lib, "c3v_run_single")
+      if has_single:
+        lib.c3v_init_single.argtypes = [
+          ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p,
+          ctypes.c_int, ctypes.c_int,
+        ]
+        lib.c3v_init_single.restype = ctypes.c_int
+        lib.c3v_run_single.argtypes = [
+          ctypes.c_int,
+          ctypes.POINTER(ctypes.c_float),
+          ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.c3v_run_single.restype = ctypes.c_int
       ok = lib.c3v_init(
         0,
         _MODEL_PATH.encode("utf-8"),
@@ -323,7 +559,40 @@ class C3AdaptiveLaneWorker:
       if ok == 1:
         self._lib = lib
         self._gpu_ready = True
-        print("[c3_lane_only] Adreno 630 OpenCL FP16 lane_mnn3 初始化成功 (单模型自适应模式)")
+        self._det13_ready = False
+        if has_single and os.path.exists(_DET13_MODEL_PATH):
+          ok_det = lib.c3v_init_single(
+            DET13_SLOT,
+            _DET13_MODEL_PATH.encode("utf-8"),
+            _DET13_CACHE_PATH.encode("utf-8"),
+            3 * INPUT_SIZE * INPUT_SIZE,
+            DET13_OUT_ELEMS,
+          )
+          if ok_det == 1:
+            self._det13_ready = True
+        self._sign_ready = False
+        if has_single and os.path.exists(_SIGN_MODEL_PATH):
+          ok_sign = lib.c3v_init_single(
+            SIGN_SLOT,
+            _SIGN_MODEL_PATH.encode("utf-8"),
+            _SIGN_CACHE_PATH.encode("utf-8"),
+            3 * SIGN_SIZE * SIGN_SIZE,
+            SIGN_OUT_ELEMS,
+          )
+          if ok_sign == 1:
+            self._sign_ready = True
+        self._seg2_ready = False
+        if has_single and os.path.exists(_SEG2_MODEL_PATH):
+          ok_seg2 = lib.c3v_init_single(
+            SEG2_SLOT,
+            _SEG2_MODEL_PATH.encode("utf-8"),
+            _SEG2_CACHE_PATH.encode("utf-8"),
+            3 * INPUT_SIZE * INPUT_SIZE,
+            SEG2_OUT_ELEMS,
+          )
+          if ok_seg2 == 1:
+            self._seg2_ready = True
+        print(f"[c3_lane_only] Adreno 630 OpenCL FP16 就绪: lane=True det13={self._det13_ready} sign={self._sign_ready} seg2={self._seg2_ready}")
         return True
     except Exception as e:
       print(f"[c3_lane_only] OpenCL 初始化失败: {e}")
@@ -336,15 +605,37 @@ class C3AdaptiveLaneWorker:
         self._lib.c3v_close(0)
       except Exception:
         pass
+      if self._det13_ready:
+        try:
+          self._lib.c3v_close(DET13_SLOT)
+        except Exception:
+          pass
+      if self._sign_ready:
+        try:
+          self._lib.c3v_close(SIGN_SLOT)
+        except Exception:
+          pass
+      if self._seg2_ready:
+        try:
+          self._lib.c3v_close(SEG2_SLOT)
+        except Exception:
+          pass
     self._gpu_ready = False
+    self._det13_ready = False
+    self._sign_ready = False
+    self._seg2_ready = False
 
-  def _write_shm(self, raw_l: int, raw_r: int, flt_l: int, flt_r: int, lines: list, lane_ms: int):
+  def _write_shm(self, raw_l: int, raw_r: int, flt_l: int, flt_r: int, lines: list, lane_ms: int,
+                 det13_objs: list = None, det13_ms: int = 0, signs: list = None, sign_ms: int = 0,
+                 marks: dict = None, seg2_ms: int = 0):
+    stamp_ms = int(time.time() * 1000)
+    has_det = det13_objs is not None
     payload = {
       "ready": True,
       "hasLane": True,
-      "src": "c3_lane",
+      "src": "c3" if has_det else "c3_lane",
       "mono_ns": time.monotonic_ns(),
-      "stamp": int(time.time() * 1000),
+      "stamp": stamp_ms,
       "rgb": True,
       "laneMs": lane_ms,
       "leftType": raw_l,
@@ -354,6 +645,20 @@ class C3AdaptiveLaneWorker:
       "right_lane": flt_r,
       "lines": lines,
     }
+    if has_det:
+      d_obj = {
+        "stamp": stamp_ms,
+        "rgb": True,
+        "ms": det13_ms,
+        "objects13": det13_objs,
+      }
+      if signs is not None:
+        d_obj["signs"] = signs
+        d_obj["signMs"] = sign_ms
+      if marks is not None:
+        d_obj["marks"] = marks
+        d_obj["seg2Ms"] = seg2_ms
+      payload["d"] = d_obj
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     with open(SHM_VISION_TMP, "wb") as f:
       f.write(raw)
@@ -416,7 +721,60 @@ class C3AdaptiveLaneWorker:
           flt_l = self._left_flt.update(raw_l)
           flt_r = self._right_flt.update(raw_r)
           lane_ms = int((time.monotonic() - t0) * 1000)
-          self._write_shm(raw_l, raw_r, flt_l, flt_r, lines, lane_ms)
+          det13_objs = None
+          det13_ms = 0
+          if self._det13_ready:
+            td0 = time.monotonic()
+            ok_det = self._lib.c3v_run_single(
+              DET13_SLOT,
+              self._in_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+              self._det13_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            )
+            if ok_det == 1:
+              det13_objs = _postprocess_det13(self._det13_out)
+              det13_ms = int((time.monotonic() - td0) * 1000)
+          self._tick += 1
+          signs_out = None
+          sign_ms = 0
+          if self._sign_ready:
+            if self._tick % 2 == 1:
+              ts0 = time.monotonic()
+              s_res = cv2.resize(bgr, (SIGN_SIZE, SIGN_SIZE), interpolation=cv2.INTER_LINEAR)
+              s_rgb = cv2.cvtColor(s_res, cv2.COLOR_BGR2RGB)
+              np.divide(s_rgb.transpose(2, 0, 1), 255.0, out=self._sign_in_buf, casting="unsafe")
+              ok_s = self._lib.c3v_run_single(
+                SIGN_SLOT,
+                self._sign_in_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                self._sign_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+              )
+              if ok_s == 1:
+                self._last_signs = _postprocess_signs(self._sign_out)
+                self._last_sign_ms = int((time.monotonic() - ts0) * 1000)
+            signs_out = self._last_signs
+            sign_ms = self._last_sign_ms
+          marks_out = None
+          seg2_ms = 0
+          if self._seg2_ready:
+            if self._tick % 2 == 0 or not self._sign_ready:
+              tm0 = time.monotonic()
+              np.subtract(self._in_buf, _IMAGENET_MEAN, out=self._seg2_in_buf)
+              np.divide(self._seg2_in_buf, _IMAGENET_STD, out=self._seg2_in_buf)
+              ok_m = self._lib.c3v_run_single(
+                SEG2_SLOT,
+                self._seg2_in_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                self._seg2_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+              )
+              if ok_m == 1:
+                self._last_marks = _postprocess_marks(self._seg2_out)
+                self._last_seg2_ms = int((time.monotonic() - tm0) * 1000)
+            marks_out = self._last_marks
+            seg2_ms = self._last_seg2_ms
+          self._write_shm(
+            raw_l, raw_r, flt_l, flt_r, lines, lane_ms,
+            det13_objs=det13_objs, det13_ms=det13_ms,
+            signs=signs_out, sign_ms=sign_ms,
+            marks=marks_out, seg2_ms=seg2_ms,
+          )
 
         elapsed = time.monotonic() - t0
         period = TARGET_PERIOD_EGPU_S if self._egpu_active else TARGET_PERIOD_STOCK_S
