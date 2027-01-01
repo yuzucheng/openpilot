@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 
 SHM_VISION_STATE = "/dev/shm/c3_vision_state.json"
+SHM_TL_STATE = "/dev/shm/c3_traffic_light.json"
 HD_WIDTH = 640
 HD_HEIGHT = 400
 HD_JPEG_QUALITY = 62
@@ -249,6 +250,13 @@ class LaneStreamServer:
     except Exception as e:
       print(f"[lane] c3_lane_only unavailable: {e}")
 
+    self.c3_tl_worker = None
+    try:
+      from openpilot.selfdrive.carrot.amapnavi.c3_traffic_light import C3TrafficLightWorker
+      self.c3_tl_worker = C3TrafficLightWorker()
+    except Exception as e:
+      print(f"[lane] c3_traffic_light unavailable: {e}")
+
   def _set_status(self, text):
     with self.status_lock:
       self.status_text = text
@@ -280,10 +288,11 @@ class LaneStreamServer:
             time.sleep(1.0)
             continue
 
-        # 没有客户端请求且无 C3 自适应单模型车道线任务时不干活
+        # 没有客户端请求且无 C3 自适应任务时不干活
         http_active = (time.monotonic() - self.last_snapshot_time) <= IDLE_TIMEOUT
         c3_active = self.c3_lane_worker is not None and self.c3_lane_worker.should_run()
-        if not http_active and not c3_active:
+        tl_active = self.c3_tl_worker is not None and self.c3_tl_worker.should_run()
+        if not http_active and not c3_active and not tl_active:
           time.sleep(0.1)
           continue
 
@@ -314,13 +323,19 @@ class LaneStreamServer:
             continue
           with self.frame_lock:
             self.latest_gray = jpeg
-          if c3_active:
-            self.c3_lane_worker.offer_bgr(nv12_to_small_bgr(buf, self.target_width, self.target_height))
+          if c3_active or tl_active:
+            small_bgr = nv12_to_small_bgr(buf, self.target_width, self.target_height)
+            if c3_active:
+              self.c3_lane_worker.offer_bgr(small_bgr)
+            if tl_active:
+              self.c3_tl_worker.offer_frame(small_bgr)
         else:
           # 先抽稀再转 BGR（1928x1208 抽稀 3 倍即得 642x402，直接输出 /roadhd.jpg 几乎零额外开销）
           bgr = nv12_to_small_bgr(buf, self.target_width, self.target_height)
           if self.c3_lane_worker is not None:
             self.c3_lane_worker.offer_bgr(bgr)
+          if self.c3_tl_worker is not None and tl_active:
+            self.c3_tl_worker.offer_frame(bgr)
           if http_active:
             if hd_mode:
               hd_jpeg = encode_jpeg(bgr, HD_WIDTH, HD_HEIGHT, HD_JPEG_QUALITY)
@@ -348,7 +363,7 @@ class LaneStreamServer:
           frame_times.clear()
           last_print = now
 
-        target_period = self.req_frame_time if http_active else 0.65
+        target_period = self.req_frame_time if http_active else (0.25 if tl_active else 0.65)
         sleep_time = target_period - elapsed
         if sleep_time > 0:
           time.sleep(sleep_time)
@@ -404,6 +419,12 @@ class LaneStreamServer:
             if server.c3_lane_worker is not None:
               server.c3_lane_worker.notify_app_poll("offload=1" in query, "offload=0" in query)
             self._send_bytes(server.snapshot_frame(gray=True, hd=False), "image/jpeg")
+          elif path == "/traffic_light.json":
+            tl_bytes = server.read_c3_traffic_light_bytes()
+            if tl_bytes is not None:
+              self._send_bytes(tl_bytes, "application/json; charset=utf-8")
+            else:
+              self._send_bytes(b'{"ready":false,"visible":false}', "application/json; charset=utf-8")
           elif path == "/vision.json":
             if server.c3_lane_worker is not None and "want=lane" in query:
               server.c3_lane_worker.notify_app_poll(True)
@@ -426,6 +447,19 @@ class LaneStreamServer:
             pass
 
     return LaneHTTPHandler
+
+  def read_c3_traffic_light_bytes(self):
+    """零算力只读转发 C3 红绿灯识别模块写入 /dev/shm 的多箭头+读秒结果。"""
+    try:
+      with open(SHM_TL_STATE, "rb") as f:
+        raw = f.read()
+      data = json.loads(raw)
+      age_ns = time.monotonic_ns() - int(data.get("mono_ns", 0))
+      if 0 <= age_ns <= 2_500_000_000:
+        return raw
+    except Exception:
+      pass
+    return None
 
   def read_egpu_vision_bytes(self):
     """零算力只读转发外置显卡 (RX 9060 XT) 写入 /dev/shm 的实时感知结果；无显卡或超时返回 None。"""
