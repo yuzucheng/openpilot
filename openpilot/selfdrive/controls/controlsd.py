@@ -26,6 +26,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, S
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.low_speed_turn_guard import adjust_low_speed_turn_curvature
 from openpilot.selfdrive.controls.lib.laneless_curve_guard import LanelessCurveGuard
+from openpilot.selfdrive.carrot.lead_entry import CRAWL_LIMIT, LeadEntryPreview, fresh as entry_fresh, preview_vehicle
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
@@ -100,6 +101,7 @@ class Controls:
     }
 
     self.LoC = LongControl(self.CP)
+    self.lead_entry = LeadEntryPreview(controller=True) if preview_vehicle(self.CP) else None
     self.braking_assist = BrakingAssist()
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
@@ -189,7 +191,19 @@ class Controls:
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     t_since_plan = (self.sm.frame - self.sm.recv_frame['longitudinalPlan']) * DT_CTRL
-    accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'])
+    entry = None
+    if self.lead_entry is not None:
+      now = time.monotonic()
+      # A moving pedal override can supply measurements, never a command.
+      moving = CS.vEgo >= CRAWL_LIMIT
+      allowed = ((moving or (CC.latActive and not self.CP.pcmCruise))
+                 and (not CC.enabled or CC.longActive or (moving and (CS.gasPressed or self.LoC.recent_gas_time > .90)))
+                 and not CS.cruiseCancelState
+                 and CS.activateCruise >= 0 and entry_fresh(self.sm, 'carState', now))
+      preview = self.lead_entry.update(self.sm, CS, now, allowed, CC.longActive)
+      if CC.longActive:
+        entry = preview
+    accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'], entry_accel=entry)
     # 坡度前馈：车端按平地标定执行加速度请求，下坡会少给 g·sin(theta)，在这里补回来
     accel = self.braking_assist.apply(accel, CS, CC.longActive, pid_accel_limits[0], pid_accel_limits[1])
     actuators.longControlState = self.LoC.long_control_state

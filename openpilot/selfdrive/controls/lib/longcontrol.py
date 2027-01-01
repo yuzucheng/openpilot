@@ -3,6 +3,7 @@ import numpy as np
 from openpilot.cereal import car
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
+from openpilot.selfdrive.carrot.lead_entry import MAX_ENTRY_BRAKE
 from openpilot.common.pid import PIDController
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.common.params import Params
@@ -71,6 +72,7 @@ class LongControl:
                              (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              k_f=CP.longitudinalTuning.kf, rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
+    self.recent_gas_time = 0.0
     self.coasting = CruiseCoastingControl()
 
 
@@ -134,8 +136,11 @@ class LongControl:
     self.pid.reset()
     self.coasting.reset()
 
-  def update(self, active, CS, long_plan, accel_limits, t_since_plan, radarState):
+  def update(self, active, CS, long_plan, accel_limits, t_since_plan, radarState, *, entry_accel=None):
 
+    # On re-entry the reset plan can still contain the driver's positive aEgo.
+    # Never add propulsion toward a close, slowing lead during that handover.
+    self.recent_gas_time = 1.0 if getattr(CS, "gasPressed", False) else max(0., self.recent_gas_time - DT_CTRL)
     soft_hold_active = CS.softHoldActive > 0
     a_target_ff = long_plan.aTarget
     v_target_now = long_plan.vTargetNow
@@ -208,6 +213,19 @@ class LongControl:
         output_accel = self.coasting.apply(output_accel, relief, DT_CTRL)
       else:
         self.coasting.reset()
+
+    if (self.hyundai_fixed_longitudinal_tuning and self.recent_gas_time > 0.
+        and self.long_control_state == LongCtrlState.pid and output_accel > 0.
+        and not CS.gasPressed and 0.3 < CS.vEgo < 3.0):
+      lead = radarState.leadOne
+      if lead.status and lead.radar and 0. < lead.dRel < 8. and lead.vRel < -0.2:
+        output_accel = 0.
+
+    # A preview may replace stale propulsion, never soften an MPC braking request.
+    if (entry_accel is not None and active and self.long_control_state == LongCtrlState.pid
+        and not should_stop and not CS.gasPressed and not CS.brakePressed
+        and 0. <= t_since_plan <= .12 and -MAX_ENTRY_BRAKE <= entry_accel <= 0.):
+      output_accel = min(output_accel, entry_accel)
 
     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel, a_target_ff, j_target_now
