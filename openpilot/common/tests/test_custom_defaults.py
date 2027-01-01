@@ -88,6 +88,18 @@ def test_hyundai_gets_nnff_only_while_other_brands_keep_nnff_off(tmp_path):
   assert elantra.get("LateralTorqueCustom") == "0"
   assert elantra.get("EnableRadarTracks") == "0"
 
+  # Honda (e.g. Accord): gets NNFF=1 + SpeedFromPCM=3, never Santa Fe torque/radar params
+  honda_stock = {**stock, "SpeedFromPCM": "2"}
+  accord = FakeParams(honda_stock, initial={**honda_stock, "CarSelected3": "Honda Accord 2018-22"})
+  assert detect_car_profile(accord) == "HONDA"
+  profile, written = apply_car_profile_defaults(accord, marker_path=tmp_path / "accord.json")
+  assert profile == "HONDA"
+  assert sorted(written) == ["NNFF", "SpeedFromPCM"]
+  assert accord.get("NNFF") == "1"
+  assert accord.get("SpeedFromPCM") == "3"
+  assert accord.get("LateralTorqueCustom") == "0"
+  assert accord.get("EnableRadarTracks") == "0"
+
 
 def test_santa_fe_profile_applies_once_and_respects_user_overrides(tmp_path):
   stock = {k: "100" for k in CAR_PROFILE_DEFAULTS["HYUNDAI_SANTA_FE"]}

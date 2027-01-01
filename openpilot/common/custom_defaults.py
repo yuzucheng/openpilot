@@ -70,10 +70,14 @@ GLOBAL_DEFAULTS: dict[str, Any] = {
   "VEgoStopping": 75,
 }
 
-# Brand-level defaults (e.g. NNFF enabled by default on Hyundai vehicles only).
+# Brand-level defaults (applied once when matching vehicle brand is detected).
 BRAND_DEFAULTS: dict[str, dict[str, Any]] = {
   "HYUNDAI": {
     "NNFF": 1,
+  },
+  "HONDA": {
+    "NNFF": 1,
+    "SpeedFromPCM": 3,
   },
 }
 
@@ -189,6 +193,8 @@ def _match_brand(name: str) -> str | None:
   key = name.strip().upper()
   if key.startswith("HYUNDAI"):
     return "HYUNDAI"
+  if key.startswith("HONDA") or key.startswith("ACURA"):
+    return "HONDA"
   return None
 
 
