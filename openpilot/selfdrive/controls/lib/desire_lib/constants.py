@@ -24,13 +24,13 @@ DESIRES = {
     LaneChangeState.off: log.Desire.none,
     LaneChangeState.preLaneChange: log.Desire.none,
     LaneChangeState.laneChangeStarting: log.Desire.laneChangeLeft,
-    LaneChangeState.laneChangeFinishing: log.Desire.laneChangeLeft,
+    LaneChangeState.laneChangeFinishing: log.Desire.none,
   },
   LaneChangeDirection.right: {
     LaneChangeState.off: log.Desire.none,
     LaneChangeState.preLaneChange: log.Desire.none,
     LaneChangeState.laneChangeStarting: log.Desire.laneChangeRight,
-    LaneChangeState.laneChangeFinishing: log.Desire.laneChangeRight,
+    LaneChangeState.laneChangeFinishing: log.Desire.none,
   },
 }
 

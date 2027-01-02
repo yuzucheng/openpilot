@@ -101,7 +101,8 @@ class Controls:
     }
 
     self.LoC = LongControl(self.CP)
-    self.lead_entry = LeadEntryPreview(controller=True) if preview_vehicle(self.CP) else None
+    # Disabled: extra handover entry_accel (-0.35 m/s^2) caused pulsing brake feel on throttle release.
+    self.lead_entry = None
     self.braking_assist = BrakingAssist()
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl

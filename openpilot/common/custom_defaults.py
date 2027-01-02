@@ -64,7 +64,7 @@ GLOBAL_DEFAULTS: dict[str, Any] = {
   "TFollowGap2": 110,
   "TFollowGap3": 130,
   "TFollowGap4": 150,
-  "TrafficStopDistanceAdjust": 300,
+  "TrafficStopDistanceAdjust": 100,
   "TurnSpeedControlMode": 2,
   "UseLaneLineCurveSpeed": 20,
   "UseLaneLineSpeed": 0,

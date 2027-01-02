@@ -836,7 +836,10 @@ class DesireHelper:
           if stalk_press != BLINKER_NONE and since_crossing >= 0.0:
             self.queued_lane_change = stalk_press
           self.lane_change_ll_prob = max(self.lane_change_ll_prob - 2 * DT_MDL, 0.0)
-          if lane_change_prob < 0.02 and self.lane_change_ll_prob < 0.01:
+          # Release lane-change desire promptly (~0.35s) after physically crossing the lane line
+          # so eGPU models do not keep steering sideways across a second lane.
+          crossed_done = since_crossing >= 0.35
+          if (lane_change_prob < 0.02 or crossed_done) and self.lane_change_ll_prob < 0.01:
             self.lane_change_state = LaneChangeState.laneChangeFinishing
             self.finishing_timer = 0.0
 

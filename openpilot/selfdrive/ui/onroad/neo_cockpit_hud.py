@@ -75,14 +75,14 @@ KM_TO_MILE = 0.621371
 PSI_TO_BAR = 0.06894757
 TPMS_LOW_PSI = 31.0
 
-# Palette (translucent dark frosted aesthetic, zero shader blur overhead)
-GLASS_BG = rl.Color(15, 21, 32, 198)
-GLASS_BG_STRONG = rl.Color(12, 17, 26, 214)
-GLASS_BORDER = rl.Color(255, 255, 255, 54)
-GLASS_BORDER_ACTIVE = rl.Color(52, 211, 153, 185)
+# Palette (airy translucent dark frosted aesthetic, zero shader blur overhead)
+GLASS_BG = rl.Color(14, 20, 30, 138)
+GLASS_BG_STRONG = rl.Color(12, 17, 26, 156)
+GLASS_BORDER = rl.Color(255, 255, 255, 68)
+GLASS_BORDER_ACTIVE = rl.Color(52, 211, 153, 195)
 GLASS_BORDER_EXP = rl.Color(245, 175, 45, 235)
 GLASS_BORDER_CAM = rl.Color(248, 113, 113, 225)
-TILE_BG = rl.Color(255, 255, 255, 18)
+TILE_BG = rl.Color(255, 255, 255, 22)
 
 TEXT_PRIMARY = rl.Color(255, 255, 255, 255)
 TEXT_MUTED = rl.Color(190, 204, 222, 215)
@@ -177,10 +177,10 @@ class NeoCockpitHud:
     return rl.Rectangle(rect.x + rect.width - w - 24.0, rect.y + rect.height - h - 22.0, w, h)
 
   def cruise_anim_target(self, rect: rl.Rectangle) -> tuple[float, float, int]:
-    """Target center (x, y, font_size) inside Bottom-Left MAX cruise pill."""
+    """Target center (x, y, font_size) inside enlarged Bottom-Left MAX cruise pill."""
     x0 = rect.x + 24.0
-    y0 = rect.y + rect.height - 286.0 - 22.0
-    return x0 + 444.0, y0 + 68.0, 44
+    y0 = rect.y + rect.height - 320.0 - 22.0
+    return x0 + 510.0, y0 + 74.0, 48
 
   # ------------------------------------------------------------------ Cache Key
   def cache_key(self, hud) -> tuple:
@@ -196,13 +196,13 @@ class NeoCockpitHud:
     a_bucket = 0
     lead_key = None
     try:
-      a_bucket = int(round(float(sm["carState"].aEgo) * 4.0))
+      a_bucket = int(round(float(sm["carState"].aEgo) * 2.0))
     except Exception:
       pass
     try:
       lead = sm["radarState"].leadOne
       if lead.status:
-        lead_key = (int(round(float(lead.dRel) * 2.0)), int(round(float(lead.vRel) * 2.0)))
+        lead_key = (int(round(float(lead.dRel))), int(round(float(lead.vRel))))
     except Exception:
       pass
 
@@ -418,21 +418,23 @@ class NeoCockpitHud:
     if w <= 0 or h <= 0:
       return
     roundness = max(0.0, min(1.0, (2.0 * radius) / max(1.0, min(w, h))))
+    segs = 6 if min(w, h) < 70.0 else 8
     r = self._tmp_rect
     r.x, r.y, r.width, r.height = float(x), float(y), float(w), float(h)
-    rl.draw_rectangle_rounded(r, roundness, 12, fill)
+    rl.draw_rectangle_rounded(r, roundness, segs, fill)
     if border is not None and thickness > 0:
-      rl.draw_rectangle_rounded_lines_ex(r, roundness, 12, float(thickness), border)
+      rl.draw_rectangle_rounded_lines_ex(r, roundness, segs, float(thickness), border)
 
   def _draw_text(self, text: str, x: float, y: float, size: float, color: rl.Color,
-                 font, align: str = "left_top", border_width: float = 1.0, shadow_offset: float = 2.0) -> None:
+                 font, align: str = "left_top", border_width: float = 0.0, shadow_offset: float = 0.0) -> None:
     if not text:
       return
+    # Fast 1-pass text draw (border_width=0 avoids 8-way outline loop that spiked C3 HUD to 35ms).
     draw_text_ui_style(
       text, x, y, size, color,
       font=font,
-      border_width=border_width,
-      shadow_offset=shadow_offset,
+      border_width=0.0,
+      shadow_offset=shadow_offset if shadow_offset >= 2.0 else 0.0,
       align=align,
       y_offset=0.0,
     )
@@ -443,16 +445,15 @@ class NeoCockpitHud:
     tw = measure_text_cached(font, text, font_size).x
     w = max(min_w, tw + pad_x * 2.0)
     self._draw_box(x, y, w, h, fill, border=border, radius=10.0, thickness=1.5 if border else 0.0)
-    self._draw_text(text, x + w * 0.5, y + h * 0.5, font_size, text_color, font,
-                    align="center", border_width=0.8, shadow_offset=1.5)
+    self._draw_text(text, x + w * 0.5, y + h * 0.5, font_size, text_color, font, align="center")
     return w
 
   # ------------------------------------------------------------------ Master Paint
   def paint(self, hud, rect: rl.Rectangle) -> None:
-    # Subtle top vignette for high daylight readability
+    # Light top vignette for daylight readability without darkening the sky
     rl.draw_rectangle_gradient_v(
-      int(rect.x), int(rect.y), int(rect.width), 200,
-      rl.Color(0, 0, 0, 120), rl.BLANK,
+      int(rect.x), int(rect.y), int(rect.width), 160,
+      rl.Color(0, 0, 0, 58), rl.BLANK,
     )
 
     # Top-Left: Unified Navigation TBT + merged Lane Guidance + Traffic Light card
@@ -478,11 +479,11 @@ class NeoCockpitHud:
     if top_right_bottom > 0:
       draw_model_progress(rect, hud._font_semi_bold)
 
-  # ------------------------------------------------------------------ 1. Bottom-Left Core Driving Island
+  # ------------------------------------------------------------------ 1. Bottom-Left Core Driving Island (Enlarged)
   def _draw_bottom_left_driving_island(self, hud, rect: rl.Rectangle) -> None:
     sm = ui_state.sm
-    w = 536.0
-    h = 286.0
+    w = 612.0
+    h = 320.0
     x0 = rect.x + 24.0
     y0 = rect.y + rect.height - h - 22.0
 
@@ -496,7 +497,7 @@ class NeoCockpitHud:
     cam_detected = x_spd_limit > 0 and x_sign_type not in (22, 4)
     if cam_detected and hud._blink_timer <= 8:
       card_border = GLASS_BORDER_CAM
-      card_bg = rl.Color(42, 16, 20, 210)
+      card_bg = rl.Color(42, 16, 20, 164)
     elif ui_state.status == UIStatus.ENGAGED:
       card_border = GLASS_BORDER_ACTIVE
       card_bg = GLASS_BG
@@ -504,20 +505,20 @@ class NeoCockpitHud:
       card_border = GLASS_BORDER
       card_bg = GLASS_BG
 
-    self._draw_box(x0, y0, w, h, card_bg, border=card_border, radius=24.0, thickness=2.0)
+    self._draw_box(x0, y0, w, h, card_bg, border=card_border, radius=26.0, thickness=2.0)
 
     # -- Current Speed (huge bold) + Unit --
     cur_speed = 123 if hud._debug_speed_panel else int(round(hud.speed))
     speed_str = str(cur_speed)
-    self._draw_text(speed_str, x0 + 26.0, y0 + 14.0, 114.0, TEXT_PRIMARY,
-                    hud._font_bold, align="left_top", border_width=2.0, shadow_offset=4.0)
+    self._draw_text(speed_str, x0 + 28.0, y0 + 16.0, 130.0, TEXT_PRIMARY,
+                    hud._font_bold, align="left_top", shadow_offset=3.0)
     unit_str = tr("km/h") if ui_state.is_metric else tr("mph")
-    speed_w = measure_text_cached(hud._font_bold, speed_str, 114.0).x
-    self._draw_text(unit_str, min(x0 + 42.0 + speed_w, x0 + 236.0), y0 + 106.0, 23.0, TEXT_MUTED,
-                    hud._font_display, align="left_bottom", border_width=1.0, shadow_offset=2.0)
+    speed_w = measure_text_cached(hud._font_bold, speed_str, 130.0).x
+    self._draw_text(unit_str, min(x0 + 44.0 + speed_w, x0 + 272.0), y0 + 122.0, 26.0, TEXT_MUTED,
+                    hud._font_display, align="left_bottom")
 
     # -- Cruise MAX Pill (top-right of island) --
-    pill_x, pill_y, pill_w, pill_h = x0 + 312.0, y0 + 18.0, 202.0, 60.0
+    pill_x, pill_y, pill_w, pill_h = x0 + 356.0, y0 + 20.0, 232.0, 66.0
     if hud._engaged and hud.is_cruise_set:
       set_v = float(hud.set_speed) * (1.0 if ui_state.is_metric else KM_TO_MILE)
       cruise_str = str(int(round(set_v)))
@@ -530,11 +531,11 @@ class NeoCockpitHud:
       cruise_str = "--"
       pill_bg, pill_bd, max_col = TILE_BG, GLASS_BORDER, TEXT_DIM
 
-    self._draw_box(pill_x, pill_y, pill_w, pill_h, pill_bg, border=pill_bd, radius=14.0, thickness=2.0)
-    self._draw_text(tr("MAX"), pill_x + 16.0, pill_y + pill_h * 0.5, 22.0, max_col,
-                    hud._font_semi_bold, align="left_center", border_width=0.8, shadow_offset=1.5)
-    self._draw_text(cruise_str, pill_x + pill_w - 18.0, pill_y + pill_h * 0.5, 44.0, TEXT_PRIMARY,
-                    hud._font_bold, align="right_center", border_width=1.2, shadow_offset=2.0)
+    self._draw_box(pill_x, pill_y, pill_w, pill_h, pill_bg, border=pill_bd, radius=16.0, thickness=2.0)
+    self._draw_text(tr("MAX"), pill_x + 18.0, pill_y + pill_h * 0.5, 24.0, max_col,
+                    hud._font_semi_bold, align="left_center")
+    self._draw_text(cruise_str, pill_x + pill_w - 20.0, pill_y + pill_h * 0.5, 48.0, TEXT_PRIMARY,
+                    hud._font_bold, align="right_center")
 
     # -- GB Red-Ring Speed Limit + CAM Distance (below MAX pill) --
     disp_limit = 0
@@ -545,89 +546,89 @@ class NeoCockpitHud:
       disp_limit = int(road_limit_speed if ui_state.is_metric else (road_limit_speed * KM_TO_MILE + 0.5))
 
     if disp_limit > 0:
-      cx, cy, rad = int(x0 + 344.0), int(y0 + 118.0), 30.0
+      cx, cy, rad = int(x0 + 390.0), int(y0 + 132.0), 33.0
       overspeed = hud.speed > disp_limit + 2.0
       ring_col = AMBER if (is_cam and hud._blink_timer > 8) else RED_SOLID
       rl.draw_circle(cx, cy, rad, rl.WHITE)
-      rl.draw_ring(rl.Vector2(cx, cy), rad - 6.5, rad, 0.0, 360.0, 28, ring_col)
-      lim_fs = 28.0 if disp_limit < 100 else 23.0
+      rl.draw_ring(rl.Vector2(cx, cy), rad - 7.0, rad, 0.0, 360.0, 24, ring_col)
+      lim_fs = 31.0 if disp_limit < 100 else 25.0
       self._draw_text(str(disp_limit), cx, cy, lim_fs, rl.Color(17, 24, 39, 255),
-                      hud._font_bold, align="center", border_width=0.0, shadow_offset=0.0)
+                      hud._font_bold, align="center")
 
-      info_x = x0 + 386.0
+      info_x = x0 + 436.0
       if is_cam:
-        self._draw_text("测速 CAM", info_x, y0 + 92.0, 19.0, RED, hud._font_display, align="left_top")
+        self._draw_text("测速 CAM", info_x, y0 + 102.0, 21.0, RED, hud._font_display, align="left_top")
         dist_txt = hud._format_turn_distance_text(x_spd_dist) if x_spd_dist > 0 else "前方测速"
-        self._draw_text(dist_txt, info_x, y0 + 116.0, 26.0, AMBER, hud._font_bold, align="left_top")
+        self._draw_text(dist_txt, info_x, y0 + 128.0, 29.0, AMBER, hud._font_bold, align="left_top")
       else:
-        self._draw_text("道路限速", info_x, y0 + 92.0, 19.0, TEXT_DIM, hud._font_display, align="left_top")
+        self._draw_text("道路限速", info_x, y0 + 102.0, 21.0, TEXT_DIM, hud._font_display, align="left_top")
         st_txt = "已超速" if overspeed else "限速内"
         st_col = RED if overspeed else EMERALD
-        self._draw_text(st_txt, info_x, y0 + 118.0, 23.0, st_col, hud._font_display, align="left_top")
+        self._draw_text(st_txt, info_x, y0 + 130.0, 25.0, st_col, hud._font_display, align="left_top")
 
     # -- Middle Telemetry Strip: Decel Override / Curve-Ramp-Junction / Lead Vehicle --
-    self._draw_middle_telemetry_strip(hud, x0 + 22.0, y0 + 158.0, w - 44.0, 36.0)
+    self._draw_middle_telemetry_strip(hud, x0 + 24.0, y0 + 178.0, w - 48.0, 42.0)
 
     # -- Bidirectional Accel / Brake Energy Bar --
-    self._draw_accel_bar(x0 + 22.0, y0 + 203.0, w - 44.0, 9.0)
+    self._draw_accel_bar(x0 + 24.0, y0 + 230.0, w - 48.0, 10.0)
 
     # -- Bottom Status Row: Gear + Gap 4-Bars + Mode + GPS + N/M + E + ROUTE --
-    row_y = y0 + 222.0
-    row_h = 46.0
+    row_y = y0 + 250.0
+    row_h = 52.0
 
     # Gear Box
     gear = hud._get_gear_text()
-    gear_bg = EMERALD_SOLID if hud._engaged else rl.Color(51, 65, 85, 220)
-    self._draw_box(x0 + 22.0, row_y, 48.0, row_h, gear_bg, border=rl.Color(255, 255, 255, 160), radius=11.0, thickness=1.5)
-    self._draw_text(gear, x0 + 46.0, row_y + row_h * 0.5, 32.0, TEXT_PRIMARY, hud._font_bold, align="center")
+    gear_bg = EMERALD_SOLID if hud._engaged else rl.Color(51, 65, 85, 200)
+    self._draw_box(x0 + 24.0, row_y, 54.0, row_h, gear_bg, border=rl.Color(255, 255, 255, 165), radius=12.0, thickness=1.5)
+    self._draw_text(gear, x0 + 51.0, row_y + row_h * 0.5, 36.0, TEXT_PRIMARY, hud._font_bold, align="center")
 
     # Gap Number + 4 Vertical Bars
     gap = hud._get_cruise_gap()
-    gx = x0 + 80.0
-    self._draw_box(gx, row_y, 98.0, row_h, TILE_BG, border=GLASS_BORDER, radius=11.0, thickness=1.2)
-    self._draw_text("跟车", gx + 10.0, row_y + 7.0, 14.0, TEXT_DIM, hud._font_display, align="left_top", border_width=0.5, shadow_offset=1.0)
-    self._draw_text(str(gap), gx + 24.0, row_y + 22.0, 22.0, TEXT_PRIMARY, hud._font_bold, align="center_top", border_width=0.8, shadow_offset=1.0)
-    bar_x = gx + 50.0
+    gx = x0 + 88.0
+    self._draw_box(gx, row_y, 110.0, row_h, TILE_BG, border=GLASS_BORDER, radius=12.0, thickness=1.2)
+    self._draw_text("跟车", gx + 12.0, row_y + 7.0, 15.0, TEXT_DIM, hud._font_display, align="left_top")
+    self._draw_text(str(gap), gx + 28.0, row_y + 24.0, 25.0, TEXT_PRIMARY, hud._font_bold, align="center_top")
+    bar_x = gx + 56.0
     for i in range(4):
-      by = row_y + row_h - 8.0 - (i + 1) * 7.5
+      by = row_y + row_h - 8.0 - (i + 1) * 8.5
       bar_col = EMERALD if i < max(0, min(gap, 4)) else rl.Color(255, 255, 255, 42)
-      self._draw_box(bar_x, by, 38.0, 5.5, bar_col, radius=2.5, thickness=0.0)
+      self._draw_box(bar_x, by, 42.0, 6.2, bar_col, radius=2.5, thickness=0.0)
 
     # Right-side Compact Chips (Mode, GPS, N/M, E-count, ROUTE)
-    cx = x0 + 188.0
+    cx = x0 + 210.0
     mode_text, mode_color = hud._get_driving_mode_text_and_color()
     if mode_text:
       m_fill = rl.Color(mode_color.r, mode_color.g, mode_color.b, 85)
-      cx += self._draw_chip(mode_text, cx, row_y + 4.0, 38.0, m_fill, TEXT_PRIMARY,
-                            hud._font_display, font_size=21.0, border=mode_color, pad_x=10.0) + 7.0
+      cx += self._draw_chip(mode_text, cx, row_y + 5.0, 42.0, m_fill, TEXT_PRIMARY,
+                            hud._font_display, font_size=23.0, border=mode_color, pad_x=11.0) + 8.0
 
     # GPS (C3 native green takes priority over phone blue)
     if hud._gps_has_fix():
-      cx += self._draw_chip("GPS", cx, row_y + 4.0, 38.0, EMERALD_BG, EMERALD,
-                            hud._font_semi_bold, font_size=20.0, border=EMERALD, pad_x=9.0) + 7.0
+      cx += self._draw_chip("GPS", cx, row_y + 5.0, 42.0, EMERALD_BG, EMERALD,
+                            hud._font_semi_bold, font_size=22.0, border=EMERALD, pad_x=10.0) + 8.0
     elif phone_gps_active():
-      cx += self._draw_chip("GPS", cx, row_y + 4.0, 38.0, BLUE_BG, BLUE,
-                            hud._font_semi_bold, font_size=20.0, border=BLUE, pad_x=9.0) + 7.0
+      cx += self._draw_chip("GPS", cx, row_y + 5.0, 42.0, BLUE_BG, BLUE,
+                            hud._font_semi_bold, font_size=22.0, border=BLUE, pad_x=10.0) + 8.0
 
     # Active Carrot N / M
     active_carrot = hud._get_active_carrot()
     if active_carrot >= 2:
-      cx += self._draw_chip("N", cx, row_y + 4.0, 38.0, EMERALD_SOLID, TEXT_PRIMARY,
-                            hud._font_bold, font_size=22.0, pad_x=10.0, min_w=36.0) + 6.0
+      cx += self._draw_chip("N", cx, row_y + 5.0, 42.0, EMERALD_SOLID, TEXT_PRIMARY,
+                            hud._font_bold, font_size=24.0, pad_x=11.0, min_w=40.0) + 7.0
     elif active_carrot >= 1:
-      cx += self._draw_chip("M", cx, row_y + 4.0, 38.0, rl.Color(37, 99, 235, 235), TEXT_PRIMARY,
-                            hud._font_bold, font_size=22.0, pad_x=10.0, min_w=36.0) + 6.0
+      cx += self._draw_chip("M", cx, row_y + 5.0, 42.0, rl.Color(37, 99, 235, 225), TEXT_PRIMARY,
+                            hud._font_bold, font_size=24.0, pad_x=11.0, min_w=40.0) + 7.0
 
     # AmapNavi External Client Count E{n}
     ext_cnt = ext_state_from(sm)
-    e_fill = EMERALD_SOLID if ext_cnt > 0 else rl.Color(200, 48, 48, 225)
-    cx += self._draw_chip(f"E{ext_cnt}", cx, row_y + 4.0, 38.0, e_fill, TEXT_PRIMARY,
-                          hud._font_bold, font_size=21.0, pad_x=8.0, min_w=42.0) + 6.0
+    e_fill = EMERALD_SOLID if ext_cnt > 0 else rl.Color(200, 48, 48, 215)
+    cx += self._draw_chip(f"E{ext_cnt}", cx, row_y + 5.0, 42.0, e_fill, TEXT_PRIMARY,
+                          hud._font_bold, font_size=23.0, pad_x=9.0, min_w=46.0) + 7.0
 
     # Route Active Chip (only if fits cleanly inside card)
-    if hud._get_nav_path_vertex_count() > 1 and cx + 66.0 <= x0 + w - 12.0:
-      self._draw_chip("RTE", cx, row_y + 4.0, 38.0, CYAN_BG, CYAN,
-                      hud._font_semi_bold, font_size=19.0, border=CYAN, pad_x=8.0)
+    if hud._get_nav_path_vertex_count() > 1 and cx + 68.0 <= x0 + w - 12.0:
+      self._draw_chip("RTE", cx, row_y + 5.0, 42.0, CYAN_BG, CYAN,
+                      hud._font_semi_bold, font_size=21.0, border=CYAN, pad_x=9.0)
 
   def _draw_middle_telemetry_strip(self, hud, x: float, y: float, w: float, h: float) -> None:
     sm = ui_state.sm
@@ -1251,17 +1252,17 @@ class NeoCockpitHud:
     rr_txt, _, rr_col, rr_low = self._format_tpms(rr)
     any_low = show_tpms > 0 and (fl_low or fr_low or rl_low or rr_low)
 
-    # Card appearance reflects Experimental Mode + press state
+    # Card appearance reflects Experimental Mode + press state (airy translucent glass)
     if exp_active:
-      bg = rl.Color(34, 24, 12, 224 if pressed else 206)
+      bg = rl.Color(34, 24, 12, 178 if pressed else 152)
       bd = GLASS_BORDER_EXP
       bd_w = 2.8
     elif ui_state.status == UIStatus.ENGAGED:
-      bg = rl.Color(15, 24, 30, 224 if pressed else 198)
+      bg = rl.Color(14, 22, 30, 168 if pressed else 138)
       bd = GLASS_BORDER_ACTIVE
       bd_w = 2.0
     else:
-      bg = rl.Color(15, 21, 32, 224 if pressed else 198)
+      bg = rl.Color(14, 20, 30, 168 if pressed else 138)
       bd = GLASS_BORDER
       bd_w = 1.8
 
