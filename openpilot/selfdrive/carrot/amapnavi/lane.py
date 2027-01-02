@@ -250,12 +250,15 @@ class LaneStreamServer:
     except Exception as e:
       print(f"[lane] c3_lane_only unavailable: {e}")
 
+    # 18MB YOLOX-s + MobileNetV2 双模型常驻会额外占用 ~150MB RAM，实车默认关闭保 modeld 20.0Hz 零丢帧；
+    # 13 类合一模型 (road_det_c3_416) 已覆盖基础红绿灯，仅在显式开启 C3_TL_ENABLE=1 时启用独立红绿灯双模型。
     self.c3_tl_worker = None
-    try:
-      from openpilot.selfdrive.carrot.amapnavi.c3_traffic_light import C3TrafficLightWorker
-      self.c3_tl_worker = C3TrafficLightWorker()
-    except Exception as e:
-      print(f"[lane] c3_traffic_light unavailable: {e}")
+    if os.environ.get("C3_TL_ENABLE", "0") == "1":
+      try:
+        from openpilot.selfdrive.carrot.amapnavi.c3_traffic_light import C3TrafficLightWorker
+        self.c3_tl_worker = C3TrafficLightWorker()
+      except Exception as e:
+        print(f"[lane] c3_traffic_light unavailable: {e}")
 
   def _set_status(self, text):
     with self.status_lock:
@@ -534,6 +537,20 @@ class LaneStreamServer:
 def main():
   if cv2 is None:
     raise SystemExit(f"[lane] {CV2_IMPORT_ERROR}")
+
+  # 整进程绑至小核 CPU 0..3 + 低优先级 + 单线程 OpenCV，杜绝干扰驾驶主进程 modeld/controlsd
+  try:
+    os.sched_setaffinity(0, {0, 1, 2, 3})
+  except Exception:
+    pass
+  try:
+    os.nice(15)
+  except Exception:
+    pass
+  try:
+    cv2.setNumThreads(1)
+  except Exception:
+    pass
 
   parser = argparse.ArgumentParser(description="amapnavi lane MJPEG 单帧抓取服务")
   parser.add_argument("--host", default="0.0.0.0")

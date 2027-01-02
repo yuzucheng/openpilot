@@ -69,11 +69,18 @@ SIGN_CLASSES = (
 SOLID_CLASSES = (0, 2, 5)
 VALID_CLASSES = (0, 1, 2, 5)
 
-# 目标推理节拍：外置显卡 C3 ~2.5Hz (0.40s)，普通 C3 ~2.0Hz (0.50s，双模型共 ~100ms 仅占 ~20% GPU)
-TARGET_PERIOD_EGPU_S = 0.40
-TARGET_PERIOD_STOCK_S = 0.50
-TEMP_PAUSE_C = 82.0
-TEMP_RESUME_C = 76.0
+# 仅在显式开启开关时才加载附加槽位（实车验证：C3 仅 3.6GB RAM 且 modeld clwarp 每 50ms 需用 Adreno 630；
+# 多模型常驻会吃 536MB RAM 触发 lowMemory 92% 并把 modelV2 拖至 15Hz 引发 commIssue。
+# 默认 C3 只在 App 断连时跑单槽 lane_mnn3 保离线实线；13类/路牌/标线由 8GB 车机盒子/手机 :sr_gpu 承担。）
+ENABLE_C3_DET13 = os.environ.get("C3_VISION_DET13", "0") == "1"
+ENABLE_C3_SIGN = os.environ.get("C3_VISION_SIGN", "0") == "1"
+ENABLE_C3_SEG2 = os.environ.get("C3_VISION_SEG2", "0") == "1"
+
+# 目标推理节拍：仅 App 离线时低频单槽保实线，绝不干扰 modeld 20.0Hz
+TARGET_PERIOD_EGPU_S = 1.10
+TARGET_PERIOD_STOCK_S = 1.50
+TEMP_PAUSE_C = 75.0
+TEMP_RESUME_C = 70.0
 MIN_CAM_FRAMES_BEFORE_INIT = 10
 APP_OFFLINE_GRACE_S = 8.0
 APP_OFFLOAD_HOLD_S = 10.0
@@ -437,11 +444,11 @@ class C3AdaptiveLaneWorker:
     self._in_buf = np.empty((3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
     self._out0 = np.empty(OUT0_ELEMS, dtype=np.float32)
     self._out1 = np.empty(OUT1_ELEMS, dtype=np.float32)
-    self._det13_out = np.empty(DET13_OUT_ELEMS, dtype=np.float32)
-    self._sign_in_buf = np.empty((3, SIGN_SIZE, SIGN_SIZE), dtype=np.float32)
-    self._sign_out = np.empty(SIGN_OUT_ELEMS, dtype=np.float32)
-    self._seg2_in_buf = np.empty((3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
-    self._seg2_out = np.empty(SEG2_OUT_ELEMS, dtype=np.float32)
+    self._det13_out = np.empty(DET13_OUT_ELEMS, dtype=np.float32) if ENABLE_C3_DET13 else None
+    self._sign_in_buf = np.empty((3, SIGN_SIZE, SIGN_SIZE), dtype=np.float32) if ENABLE_C3_SIGN else None
+    self._sign_out = np.empty(SIGN_OUT_ELEMS, dtype=np.float32) if ENABLE_C3_SIGN else None
+    self._seg2_in_buf = np.empty((3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32) if ENABLE_C3_SEG2 else None
+    self._seg2_out = np.empty(SEG2_OUT_ELEMS, dtype=np.float32) if ENABLE_C3_SEG2 else None
     self._last_signs = []
     self._last_sign_ms = 0
     self._last_marks = {}
@@ -480,13 +487,13 @@ class C3AdaptiveLaneWorker:
     return self._bin_ready_cache
 
   def should_run(self) -> bool:
-    """按需唤醒判断（不限制外置显卡）：
-    1) 无本地引擎二进制 -> False；
+    """按需唤醒判断（严守 modeld 20Hz 安全红线）：
+    1) 无本地引擎二进制，或未启用外置显卡 (UsbGpuActive!=1) -> False（绝不与本机 modeld 抢 Adreno 630）；
     2) App 明确请求分担 (want=lane / offload=1, 10s 内) -> True；
     3) App 在线且明确能自己跑满 (offload=0, 8s 内) -> False（C3 零负载休眠）；
     4) App 未连接/已关闭 (>8s 无心跳) -> True（C3 本地离线保实线）。
     """
-    if not self._has_binary():
+    if not self._has_binary() or not self._egpu_active:
       return False
     now = time.monotonic()
     if (now - self._last_offload_req) <= APP_OFFLOAD_HOLD_S:
@@ -560,7 +567,7 @@ class C3AdaptiveLaneWorker:
         self._lib = lib
         self._gpu_ready = True
         self._det13_ready = False
-        if has_single and os.path.exists(_DET13_MODEL_PATH):
+        if ENABLE_C3_DET13 and has_single and os.path.exists(_DET13_MODEL_PATH):
           ok_det = lib.c3v_init_single(
             DET13_SLOT,
             _DET13_MODEL_PATH.encode("utf-8"),
@@ -571,7 +578,7 @@ class C3AdaptiveLaneWorker:
           if ok_det == 1:
             self._det13_ready = True
         self._sign_ready = False
-        if has_single and os.path.exists(_SIGN_MODEL_PATH):
+        if ENABLE_C3_SIGN and has_single and os.path.exists(_SIGN_MODEL_PATH):
           ok_sign = lib.c3v_init_single(
             SIGN_SLOT,
             _SIGN_MODEL_PATH.encode("utf-8"),
@@ -582,7 +589,7 @@ class C3AdaptiveLaneWorker:
           if ok_sign == 1:
             self._sign_ready = True
         self._seg2_ready = False
-        if has_single and os.path.exists(_SEG2_MODEL_PATH):
+        if ENABLE_C3_SEG2 and has_single and os.path.exists(_SEG2_MODEL_PATH):
           ok_seg2 = lib.c3v_init_single(
             SEG2_SLOT,
             _SEG2_MODEL_PATH.encode("utf-8"),
@@ -665,6 +672,15 @@ class C3AdaptiveLaneWorker:
     os.replace(SHM_VISION_TMP, SHM_VISION_STATE)
 
   def _loop(self):
+    # 强绑小核 CPU 0..3，绝不抢占 modeld / controlsd / card / eGPU 所在的大核 CPU 4..7
+    try:
+      os.sched_setaffinity(0, {0, 1, 2, 3})
+    except Exception:
+      pass
+    try:
+      cv2.setNumThreads(1)
+    except Exception:
+      pass
     last_frame_ts = 0.0
     last_temp_ts = 0.0
     while True:
