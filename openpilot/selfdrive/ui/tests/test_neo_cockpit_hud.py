@@ -239,9 +239,15 @@ def test_neo_hud_renders_all_elements_and_swapped_positions(monkeypatch):
                    "深南大道右转", "240 m", "交通监控", "- / 4 道", "实验模式 EXP", "2.4", "2.0"):
     assert expected in rendered_texts, f"Missing expected HUD text: {expected} (got {list(rendered_texts)})"
 
-  # Verify Navigation moved to BOTTOM-LEFT (x < 900, y > 650)
+  # Verify unified Navigation + Lane arrows moved to TOP-LEFT (x < 900, y < 400)
   assert rendered_texts["深南大道右转"][0] < 900
-  assert rendered_texts["深南大道右转"][1] > 650
+  assert rendered_texts["深南大道右转"][1] < 200
+  assert rendered_texts["- / 4 道"][0] < 900
+  assert rendered_texts["- / 4 道"][1] < 400
+
+  # Verify Core Driving Island moved to BOTTOM-LEFT (x < 600, y > 650)
+  assert rendered_texts["68"][0] < 600
+  assert rendered_texts["68"][1] > 650
 
   # Verify TPMS + Experimental Mode Car moved to BOTTOM-RIGHT (x > 1600, y > 650)
   tpms_rect = neo.tpms_card_rect(rect, 1)

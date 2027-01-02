@@ -4,22 +4,23 @@ Design principles:
 - Renders inside HudRenderer's existing OverlayLayer(1) FBO — zero extra FBOs,
   zero blur shaders, minimal 2D primitives + one cached 220x380 car silhouette PNG.
 - Zero-omission parity with CarrotPilot / egpucp / amapnavi HUD signals:
-  * Top-Left: Real-time speed, cruise MAX, GB red-ring limit + CAM distance,
-    deceleration override source / vehicleNavi curve & ramp / junction badge /
-    live lead radar summary, bidirectional accel/brake bar, gear, gap 4-bar,
-    driving mode (eco/safe/norm/high), C3 green / phone blue GPS, N/M, E-count, ROUTE.
+  * Top-Left: Unified Navigation TBT + merged Lane Guidance island (turn icon +
+    ATC fill, title, distance, ETA, remaining distance, SDI/road name, and
+    integrated lane recommendation arrows at the bottom of the same card;
+    auto-hides when neither nav nor lane info is active).
   * Top-Center: Traffic light capsule (native trafficState/trafficStateCarrot,
     signal pause/assist, plus optional multi-arrow countdown from /dev/shm) +
     NOA/ATC status pill, cleanly above 4-corner BSD & radar panel (draw_bsd_panel).
   * Top-Right (flush right, standalone Exp button removed): Date/Time (ShowDateTime),
     full eGPU telemetry & delivery/recovery/compile badge (+ big_model_badge below),
     and 4-up C3 hardware tiles (CPU / MEM / DISK / VOLT, ShowDeviceState).
-  * Bottom-Left (swapped per owner request): Lane guidance bar stacked cleanly above
-    full TBT navigation card (turn icon + ATC fill, title, distance, ETA, remaining
-    distance, SDI/road name).
-  * Bottom-Right (swapped & fused per owner request): High-precision top-down car
-    silhouette (neo_car_top.png) flanked by 4-wheel TPMS (auto bar/psi), rear BSD
-    amber glow arcs, and full-card interactive Experimental Mode toggle.
+  * Bottom-Left: Core Driving Island (Real-time speed, cruise MAX, GB red-ring
+    limit + CAM distance, deceleration override / curve-ramp-junction / live lead
+    radar summary, bidirectional accel/brake bar, gear, gap 4-bar, driving mode,
+    C3 green / phone blue GPS, N/M, E-count, ROUTE).
+  * Bottom-Right: High-precision top-down car silhouette (neo_car_top.png) flanked
+    by 4-wheel TPMS (auto bar/psi), rear BSD amber glow arcs, and full-card
+    interactive Experimental Mode toggle.
 
 Switchable at runtime (cached every 2s) via env BRANCH_HUD_STYLE or
 /data/params/d/BranchHudStyle: "neo_a" (default on test branch) or "classic".
@@ -157,9 +158,9 @@ class NeoCockpitHud:
     return rl.Rectangle(rect.x + rect.width - w - 24.0, rect.y + rect.height - h - 22.0, w, h)
 
   def cruise_anim_target(self, rect: rl.Rectangle) -> tuple[float, float, int]:
-    """Target center (x, y, font_size) inside Top-Left MAX cruise pill."""
+    """Target center (x, y, font_size) inside Bottom-Left MAX cruise pill."""
     x0 = rect.x + 24.0
-    y0 = rect.y + 20.0
+    y0 = rect.y + rect.height - 286.0 - 22.0
     return x0 + 444.0, y0 + 68.0, 44
 
   # ------------------------------------------------------------------ Cache Key
@@ -303,17 +304,18 @@ class NeoCockpitHud:
       rl.Color(0, 0, 0, 120), rl.BLANK,
     )
 
+    # Top-Left: Unified Navigation TBT + merged Lane Guidance card
     if hud.is_cruise_available:
-      self._draw_top_left_driving_island(hud, rect)
+      self._draw_top_left_navigation_merged(hud, rect)
 
     self._draw_top_center_tl_and_status(hud, rect)
     top_right_bottom = self._draw_top_right_hw_and_egpu(hud, rect)
 
-    # Bottom-Left: Lane guidance + Navigation TBT (swapped from bottom-right)
+    # Bottom-Left: Core Driving Island (Speed / Cruise / Limit / Status)
     if hud.is_cruise_available:
-      self._draw_bottom_left_navigation(hud, rect)
+      self._draw_bottom_left_driving_island(hud, rect)
 
-    # Bottom-Right: TPMS + Interactive Experimental Mode Car Card (swapped & fused)
+    # Bottom-Right: TPMS + Interactive Experimental Mode Car Card
     self._draw_bottom_right_tpms_car(hud, rect)
 
     # Optional debug plot (ShowPlotMode > 0)
@@ -326,13 +328,13 @@ class NeoCockpitHud:
     # 4-Corner BSD & Radar panel cleanly below Top-Center traffic light capsule
     draw_bsd_panel(ui_state.sm, rect, font=hud._font_display, top_y=int(rect.y + 102))
 
-  # ------------------------------------------------------------------ 1. Top-Left Core Driving Island
-  def _draw_top_left_driving_island(self, hud, rect: rl.Rectangle) -> None:
+  # ------------------------------------------------------------------ 1. Bottom-Left Core Driving Island
+  def _draw_bottom_left_driving_island(self, hud, rect: rl.Rectangle) -> None:
     sm = ui_state.sm
-    x0 = rect.x + 24.0
-    y0 = rect.y + 20.0
     w = 536.0
     h = 286.0
+    x0 = rect.x + 24.0
+    y0 = rect.y + rect.height - h - 22.0
 
     x_spd_limit, x_sign_type, road_limit_speed = hud._get_speed_limit_info()
     x_spd_dist = 0
@@ -788,32 +790,35 @@ class NeoCockpitHud:
 
     return y0 + h
 
-  # ------------------------------------------------------------------ 4. Bottom-Left Navigation + Lane Guidance (Swapped)
-  def _draw_bottom_left_navigation(self, hud, rect: rl.Rectangle) -> None:
+  # ------------------------------------------------------------------ 4. Top-Left Unified Navigation + Merged Lane Arrows
+  def _draw_top_left_navigation_merged(self, hud, rect: rl.Rectangle) -> None:
     tbt = hud._get_turn_info_hud_data()
     tbt_visible = (tbt["n_go_pos_dist"] > 0 and tbt["n_go_pos_time"] > 0) or (
       tbt["x_turn_info"] > 0 and tbt["x_dist_to_turn"] > 0
     )
+    lane_info = hud._get_lane_info_hud_data()
+    lane_visible = lane_info is not None
+
+    if not (tbt_visible or lane_visible):
+      return
 
     x0 = rect.x + 24.0
-    card_w = min(690.0, rect.width - 420.0)
-    bottom_y = rect.y + rect.height - 22.0
-    lane_bottom = bottom_y
+    y0 = rect.y + 20.0
+    card_w = min(650.0, rect.width * 0.33)
+    tbt_section_h = 212.0 if tbt_visible else 0.0
+    lane_section_h = 92.0 if lane_visible else 0.0
+    divider_h = 12.0 if (tbt_visible and lane_visible) else 0.0
+    total_h = tbt_section_h + divider_h + lane_section_h
+
+    self._draw_box(x0, y0, card_w, total_h, GLASS_BG, border=GLASS_BORDER, radius=24.0, thickness=1.8)
 
     if tbt_visible:
-      tbt_h = 224.0
-      tbt_y = bottom_y - tbt_h
-      lane_bottom = tbt_y - 12.0
-
-      self._draw_box(x0, tbt_y, card_w, tbt_h, GLASS_BG, border=GLASS_BORDER, radius=24.0, thickness=1.8)
-
-      # Left Turn Icon Box
       x_turn = tbt["x_turn_info"]
       atc_type = tbt["atc_type"]
       icon_box_x = x0 + 18.0
-      icon_box_y = tbt_y + 20.0
-      icon_box_w = 136.0
-      icon_box_h = 184.0
+      icon_box_y = y0 + 18.0
+      icon_box_w = 132.0
+      icon_box_h = 178.0
       if atc_type:
         ic_bg = rl.Color(22, 163, 74, 130) if "prepare" in atc_type else EMERALD_SOLID
         ic_bd = EMERALD
@@ -823,95 +828,82 @@ class NeoCockpitHud:
       self._draw_box(icon_box_x, icon_box_y, icon_box_w, icon_box_h, ic_bg, border=ic_bd, radius=18.0, thickness=1.8)
 
       if x_turn > 0:
-        hud._draw_turn_icon(x_turn, int(icon_box_x + icon_box_w * 0.5), int(icon_box_y + 76.0), 116)
+        hud._draw_turn_icon(x_turn, int(icon_box_x + icon_box_w * 0.5), int(icon_box_y + 72.0), 112)
       dist_txt = hud._format_turn_distance_text(tbt["x_dist_to_turn"])
       if dist_txt:
-        self._draw_text(dist_txt, icon_box_x + icon_box_w * 0.5, icon_box_y + icon_box_h - 14.0,
-                        30.0, TEXT_PRIMARY, hud._font_bold, align="center_bottom")
+        self._draw_text(dist_txt, icon_box_x + icon_box_w * 0.5, icon_box_y + icon_box_h - 12.0,
+                        29.0, TEXT_PRIMARY, hud._font_bold, align="center_bottom")
 
-      # Right side of TBT card
-      rx = icon_box_x + icon_box_w + 22.0
-      rw = (x0 + card_w - 20.0) - rx
-
-      # Line 1: Main TBT text (or road name) + ATC chip
+      rx = icon_box_x + icon_box_w + 20.0
       title_txt = tbt["tbt_main_text"] or tbt["road_name"]
       if atc_type:
         atc_lbl = "ATC 准备变道" if "prepare" in atc_type else "ATC 变道中"
-        atc_w = measure_text_cached(hud._font_display, atc_lbl, 20.0).x + 22.0
-        self._draw_chip(atc_lbl, x0 + card_w - 20.0 - atc_w, tbt_y + 18.0, 34.0,
-                        EMERALD_BG, EMERALD, hud._font_display, font_size=20.0, border=EMERALD, pad_x=11.0)
+        atc_w = measure_text_cached(hud._font_display, atc_lbl, 19.0).x + 22.0
+        self._draw_chip(atc_lbl, x0 + card_w - 18.0 - atc_w, y0 + 18.0, 32.0,
+                        EMERALD_BG, EMERALD, hud._font_display, font_size=19.0, border=EMERALD, pad_x=11.0)
       if title_txt:
-        self._draw_text(title_txt, rx, tbt_y + 20.0, 32.0, TEXT_PRIMARY, hud._font_display, align="left_top")
+        self._draw_text(title_txt, rx, y0 + 19.0, 30.0, TEXT_PRIMARY, hud._font_display, align="left_top")
 
-      # Line 2: ETA + Remaining Total Distance
       eta_txt = hud._format_eta_text(tbt["n_go_pos_time"])
       go_dist_txt = hud._format_go_pos_distance_text(tbt["n_go_pos_dist"])
       if eta_txt:
-        self._draw_text(eta_txt, rx, tbt_y + 78.0, 36.0, EMERALD, hud._font_bold, align="left_top")
+        self._draw_text(eta_txt, rx, y0 + 72.0, 34.0, EMERALD, hud._font_bold, align="left_top")
       if go_dist_txt:
-        self._draw_text(go_dist_txt, rx, tbt_y + 124.0, 34.0, TEXT_PRIMARY, hud._font_bold, align="left_top")
+        self._draw_text(go_dist_txt, rx, y0 + 116.0, 32.0, TEXT_PRIMARY, hud._font_bold, align="left_top")
 
-      # Line 3: SDI camera/warning green pill OR road name
       if tbt["sdi_descr"]:
-        self._draw_chip(tbt["sdi_descr"], rx, tbt_y + 168.0, 38.0, EMERALD_SOLID, TEXT_PRIMARY,
-                        hud._font_display, font_size=24.0, pad_x=12.0)
+        self._draw_chip(tbt["sdi_descr"], rx, y0 + 158.0, 36.0, EMERALD_SOLID, TEXT_PRIMARY,
+                        hud._font_display, font_size=22.0, pad_x=12.0)
       elif tbt["road_name"] and tbt["road_name"] != title_txt:
-        self._draw_text(tbt["road_name"], rx, tbt_y + 172.0, 26.0, TEXT_MUTED, hud._font_display, align="left_top")
+        self._draw_text(tbt["road_name"], rx, y0 + 162.0, 25.0, TEXT_MUTED, hud._font_display, align="left_top")
 
-    # Lane Guidance Bar stacked directly above TBT (or bottom-left when TBT hidden)
-    lane_info = hud._get_lane_info_hud_data()
-    if lane_info is None:
-      return
+    if tbt_visible and lane_visible:
+      div_y = int(y0 + tbt_section_h + 4.0)
+      rl.draw_rectangle(int(x0 + 20.0), div_y, int(card_w - 40.0), 1, rl.Color(255, 255, 255, 36))
 
-    lane_h = 96.0
-    lane_y = lane_bottom - lane_h
-    if lane_y < rect.y + 340.0:
-      return
+    if lane_visible:
+      lane_y = y0 + tbt_section_h + divider_h
+      count = lane_info["count"]
+      turn_info = lane_info["turn_info"]
+      available = lane_info["available"]
+      etc_info = lane_info["etc_info"]
 
-    self._draw_box(x0, lane_y, card_w, lane_h, GLASS_BG, border=GLASS_BORDER, radius=20.0, thickness=1.5)
+      lanes_area_x = x0 + 18.0
+      lanes_area_w = card_w - 154.0
+      gap = 8.0
+      cell_w = min(62.0, (lanes_area_w - gap * max(0, count - 1)) / max(1, count))
+      cell_h = 68.0
+      cell_y = lane_y + (lane_section_h - cell_h) * 0.5 - 2.0
 
-    count = lane_info["count"]
-    turn_info = lane_info["turn_info"]
-    available = lane_info["available"]
-    etc_info = lane_info["etc_info"]
+      for idx in range(count):
+        avail_val = available[idx] if idx < len(available) else 0
+        turn_code = turn_info[idx] if idx < len(turn_info) else None
+        etc_val = etc_info[idx] if idx < len(etc_info) else 0
+        is_available = (turn_code is not None and 0 < turn_code <= 0x3F and
+                        0 < avail_val <= 0x3F and not (avail_val & ~turn_code))
+        if is_available and 0 <= etc_val <= 0xFF and (etc_val & 0x80):
+          fill = rl.Color(34, 197, 94, 210)
+          outline = rl.Color(134, 239, 172, 245)
+          arrow_col = TEXT_PRIMARY
+        elif is_available:
+          fill = rl.Color(59, 130, 246, 185)
+          outline = rl.Color(147, 197, 253, 240)
+          arrow_col = TEXT_PRIMARY
+        else:
+          fill = rl.Color(71, 85, 105, 150)
+          outline = rl.Color(148, 163, 184, 155)
+          arrow_col = rl.Color(203, 213, 225, 165)
 
-    lanes_area_x = x0 + 18.0
-    lanes_area_w = card_w - 148.0
-    gap = 8.0
-    cell_w = min(64.0, (lanes_area_w - gap * max(0, count - 1)) / max(1, count))
-    cell_h = 72.0
-    start_x = lanes_area_x
-    cell_y = lane_y + (lane_h - cell_h) * 0.5
+        cx = lanes_area_x + idx * (cell_w + gap)
+        self._draw_box(cx, cell_y, cell_w, cell_h, fill, border=outline, radius=11.0, thickness=1.8)
+        if turn_code is None:
+          arrow_col = rl.Color(arrow_col.r, arrow_col.g, arrow_col.b, min(arrow_col.a, 140))
+        hud._draw_lane_arrow(turn_code, cx + cell_w * 0.5, cell_y + cell_h * 0.5, min(cell_w, cell_h) * 0.64, arrow_col)
 
-    for idx in range(count):
-      avail_val = available[idx] if idx < len(available) else 0
-      turn_code = turn_info[idx] if idx < len(turn_info) else None
-      etc_val = etc_info[idx] if idx < len(etc_info) else 0
-      is_available = (turn_code is not None and 0 < turn_code <= 0x3F and
-                      0 < avail_val <= 0x3F and not (avail_val & ~turn_code))
-      if is_available and 0 <= etc_val <= 0xFF and (etc_val & 0x80):
-        fill = rl.Color(34, 197, 94, 210)
-        outline = rl.Color(134, 239, 172, 245)
-        arrow_col = TEXT_PRIMARY
-      elif is_available:
-        fill = rl.Color(59, 130, 246, 185)
-        outline = rl.Color(147, 197, 253, 240)
-        arrow_col = TEXT_PRIMARY
-      else:
-        fill = rl.Color(71, 85, 105, 150)
-        outline = rl.Color(148, 163, 184, 155)
-        arrow_col = rl.Color(203, 213, 225, 165)
-
-      cx = start_x + idx * (cell_w + gap)
-      self._draw_box(cx, cell_y, cell_w, cell_h, fill, border=outline, radius=11.0, thickness=1.8)
-      if turn_code is None:
-        arrow_col = rl.Color(arrow_col.r, arrow_col.g, arrow_col.b, min(arrow_col.a, 140))
-      hud._draw_lane_arrow(turn_code, cx + cell_w * 0.5, cell_y + cell_h * 0.5, min(cell_w, cell_h) * 0.64, arrow_col)
-
-    self._draw_text("推荐车道", x0 + card_w - 20.0, lane_y + 18.0, 17.0, TEXT_DIM,
-                    hud._font_display, align="right_top")
-    self._draw_text(f"- / {count} 道", x0 + card_w - 20.0, lane_y + 44.0, 28.0, TEXT_PRIMARY,
-                    hud._font_bold, align="right_top")
+      self._draw_text("推荐车道", x0 + card_w - 20.0, lane_y + 14.0, 17.0, TEXT_DIM,
+                      hud._font_display, align="right_top")
+      self._draw_text(f"- / {count} 道", x0 + card_w - 20.0, lane_y + 39.0, 27.0, TEXT_PRIMARY,
+                      hud._font_bold, align="right_top")
 
   # ------------------------------------------------------------------ 5. Bottom-Right TPMS + Interactive Exp Car Card
   @staticmethod

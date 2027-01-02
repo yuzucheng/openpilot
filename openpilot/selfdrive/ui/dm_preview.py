@@ -42,8 +42,8 @@ def preview_rect(x: float, y: float, width: float, height: float, compact: bool)
   try:
     from openpilot.selfdrive.ui.onroad.neo_cockpit_hud import is_neo_hud_active
     if is_neo_hud_active(width):
-      # Sit cleanly in the middle-left breathing room below Top-Left island and above Bottom-Left nav.
-      return x + 32, y + 322, 230, 160
+      # Sit cleanly in the middle-left breathing room below Top-Left merged nav and above Bottom-Left driving island.
+      return x + 32, y + 410, 230, 160
   except Exception:
     pass
   return x + 40, y + 220, 260, 180
