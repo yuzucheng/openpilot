@@ -143,9 +143,9 @@ class TestC3LongBackports(unittest.TestCase):
       self.assertEqual(cleared2, 0)
       self.assertTrue((seg / 'rlog.lock').exists())
 
-  def test_driving_mode_safe_keeps_response(self):
+  def test_driving_mode_safe_caps_response_at_3(self):
     self.assertEqual(get_mode_lead_response(5, DrivingMode.Eco), 2)
-    self.assertEqual(get_mode_lead_response(5, DrivingMode.Safe), 5)
+    self.assertEqual(get_mode_lead_response(5, DrivingMode.Safe), 3)
     self.assertEqual(get_mode_lead_response(3, DrivingMode.Safe), 3)
     self.assertEqual(get_mode_lead_response(5, DrivingMode.Normal), 5)
 
