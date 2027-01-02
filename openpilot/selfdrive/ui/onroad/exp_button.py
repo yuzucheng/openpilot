@@ -23,9 +23,12 @@ class ExpButton(Widget):
     self._txt_wheel: rl.Texture = gui_app.texture('img_chffr_wheel.png', icon_size, icon_size)
     self._txt_exp: rl.Texture = gui_app.texture('icons/experimental.png', icon_size, icon_size)
     self._rect = rl.Rectangle(0, 0, button_size, button_size)
+    self._draw_visual: bool = True
 
   def set_rect(self, rect: rl.Rectangle) -> None:
     self._rect.x, self._rect.y = rect.x, rect.y
+    if rect.width > 0 and rect.height > 0:
+      self._rect.width, self._rect.height = rect.width, rect.height
 
   def _update_state(self) -> None:
     selfdrive_state = ui_state.sm["selfdriveState"]
@@ -43,6 +46,8 @@ class ExpButton(Widget):
       self._hold_end_time = time.monotonic() + self._hold_duration
 
   def _render(self, rect: rl.Rectangle) -> None:
+    if not self._draw_visual:
+      return
     center_x = int(self._rect.x + self._rect.width // 2)
     center_y = int(self._rect.y + self._rect.height // 2)
 

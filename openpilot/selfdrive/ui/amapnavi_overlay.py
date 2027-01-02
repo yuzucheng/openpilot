@@ -574,7 +574,8 @@ def _circle_ring(cx, cy, r, color, width: int = RING_WIDTH) -> None:
 
 
 # ------------------------------------------------------------------ 顶部图标面板
-def draw_bsd_panel(sm, rect: rl.Rectangle, font=None, show_lane_info: int | None = None) -> None:
+def draw_bsd_panel(sm, rect: rl.Rectangle, font=None, show_lane_info: int | None = None,
+                   top_y: int | None = None) -> None:
   """在屏幕顶部中央绘制盲区图标与四角距离（对应源端 ``draw()`` 的圆形部分）。
 
   三行布局（与源端一致，行数固定以保证图标位置稳定）：
@@ -616,7 +617,7 @@ def draw_bsd_panel(sm, rect: rl.Rectangle, font=None, show_lane_info: int | None
 
   center_x = int(rect.x + rect.width / 2)
   r = CIRCLE_RADIUS
-  top_y = TOP_Y
+  top_y = TOP_Y if top_y is None else int(top_y)
 
   # ---------------- 第一行：原车前盲区 / 原车雷达侧前距离 ----------------
   for side in SIDES:

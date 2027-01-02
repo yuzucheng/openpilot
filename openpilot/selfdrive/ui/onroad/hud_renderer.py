@@ -221,6 +221,12 @@ class HudRenderer(Widget):
     self._date_time_minute_key: tuple[int, int, int, int, int] | None = None
     self._date_time_text = ""
     self._date_text = ""
+    self._neo_hud = None
+    try:
+      from openpilot.selfdrive.ui.onroad.neo_cockpit_hud import NeoCockpitHud
+      self._neo_hud = NeoCockpitHud()
+    except Exception:
+      self._neo_hud = None
 
   def _refresh_hud_params(self, now: float) -> None:
     if now < self._hud_params_next_refresh_time:
@@ -291,20 +297,35 @@ class HudRenderer(Widget):
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
 
+  def _neo_active(self, rect: rl.Rectangle) -> bool:
+    neo = getattr(self, "_neo_hud", None)
+    return neo is not None and neo.is_enabled(rect)
+
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
     self._refresh_hud_params(time.monotonic())
     self._plot_renderer.update(self._show_plot_mode)
     state = self._overlay_state
+    neo_active = self._neo_active(rect)
     egpu_key = format_hud_telemetry(read_egpu_telemetry()) if ui_state.usbgpu_active else None
-    key = (state.key if state else None, self._blink_timer <= 8, self._disp_timer < 32, self._show_plot_mode, egpu_key)
+    neo_key = self._neo_hud.cache_key(self) if neo_active else None
+    key = (state.key if state else None, self._blink_timer <= 8, self._disp_timer < 32,
+           self._show_plot_mode, egpu_key, neo_key)
     self._overlay.draw(rect, self._paint, key, enabled=state is not None and state.enabled,
                        urgent=state is not None and state.urgent)
 
     # Input handling and the short speed-change popup remain at camera cadence.
-    button_x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size
-    button_y = rect.y + UI_CONFIG.border_size
-    self._exp_button.render(rl.Rectangle(button_x, button_y, UI_CONFIG.button_size, UI_CONFIG.button_size))
+    if neo_active:
+      # Experimental mode toggle is fused into the Bottom-Right TPMS car card (no top-right circle).
+      if hasattr(self._exp_button, "_draw_visual"):
+        self._exp_button._draw_visual = False
+      self._exp_button.render(self._neo_hud.tpms_card_rect(rect, self._show_tpms))
+    else:
+      if hasattr(self._exp_button, "_draw_visual"):
+        self._exp_button._draw_visual = True
+      button_x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size
+      button_y = rect.y + UI_CONFIG.border_size
+      self._exp_button.render(rl.Rectangle(button_x, button_y, UI_CONFIG.button_size, UI_CONFIG.button_size))
     self._draw_cruise_speed_animation(rect)
     from openpilot.common.indicator_display import draw as draw_indicator
     badge_width = min(500, rect.width * .62)
@@ -312,6 +333,9 @@ class HudRenderer(Widget):
                    badge_width, self._font_display, 26 if rect.width > 1200 else 19)
 
   def _paint(self, rect: rl.Rectangle) -> None:
+    if self._neo_active(rect):
+      self._neo_hud.paint(self, rect)
+      return
 
     # Draw the header background
     rl.draw_rectangle_gradient_v(
@@ -847,9 +871,12 @@ class HudRenderer(Widget):
 
     start_x = rect.x + rect.width / 2.0
     start_y = rect.y + rect.height - 400.0
-    target_x = rect.x + 140.0 + 170.0
-    target_y = rect.y + rect.height - 230.0 + 15.0
-    target_size = 60
+    if self._neo_active(rect):
+      target_x, target_y, target_size = self._neo_hud.cruise_anim_target(rect)
+    else:
+      target_x = rect.x + 140.0 + 170.0
+      target_y = rect.y + rect.height - 230.0 + 15.0
+      target_size = 60
 
     x = int((start_x * interpolation_time + target_x * (CRUISE_SPEED_ANIMATION_MAX - interpolation_time)) /
             CRUISE_SPEED_ANIMATION_MAX)

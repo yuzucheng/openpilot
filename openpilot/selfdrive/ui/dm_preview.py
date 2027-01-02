@@ -39,6 +39,13 @@ def preview_rect(x: float, y: float, width: float, height: float, compact: bool)
   if compact:
     # D ends at x+373; the 60px side strip begins at x+476 on C4.
     return x + width - 154, y + height - 96, 84, 84
+  try:
+    from openpilot.selfdrive.ui.onroad.neo_cockpit_hud import is_neo_hud_active
+    if is_neo_hud_active(width):
+      # Sit cleanly in the middle-left breathing room below Top-Left island and above Bottom-Left nav.
+      return x + 32, y + 322, 230, 160
+  except Exception:
+    pass
   return x + 40, y + 220, 260, 180
 
 
