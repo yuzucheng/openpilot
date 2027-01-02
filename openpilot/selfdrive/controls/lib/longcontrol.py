@@ -203,6 +203,16 @@ class LongControl:
         error = a_target_ff - CS.aEgo
       else:
         error = v_target_now - CS.vEgo
+        # Guard Hyundai positive acceleration windup during turbo/gearbox engage lag:
+        # KP=1.0 on (v_target_now - v_ego) can otherwise stack +0.5~0.8 m/s^2 on top of a_target_ff
+        # when the driver lifts gas and powertrain lags for ~1s, triggering violent kickdown surge.
+        if self.hyundai_fixed_longitudinal_tuning:
+          if a_target_ff > 0.05 and error > 0.25:
+            error = 0.25
+          elif -1.8 <= a_target_ff <= 0.05 and -0.45 <= error < 0.0:
+            # Soften KP=1.0 hydraulic-lag bounce during comfort braking without
+            # ever reducing authority on hard braking (a_target_ff < -1.8) or large errors.
+            error *= 0.55
       previous_integral = self.pid.i
       output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=a_target_ff)
       if relief > 0.0 and output_accel < 0.0:

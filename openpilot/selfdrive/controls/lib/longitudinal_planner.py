@@ -228,7 +228,7 @@ class LongitudinalPlanner:
 
     # 静止/低速前车时收紧舒适制动，期望跟车距离前移（见 braking_assist）；
     # 必须放在 mpc.update 之前，MPC 读的是 carrot.comfort_brake。
-    carrot.comfort_brake *= self.braking_assist.comfort_brake_factor(sm['radarState'])
+    carrot.comfort_brake *= self.braking_assist.comfort_brake_factor(sm['radarState'], self.dt)
 
     coasting_turn_blocked = accel_limits_turns[1] < accel_limits[1] - 0.05
 

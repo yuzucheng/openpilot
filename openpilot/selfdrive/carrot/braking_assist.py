@@ -27,6 +27,7 @@
 """
 from __future__ import annotations
 
+from collections import deque
 import json
 import math
 from pathlib import Path
@@ -47,16 +48,24 @@ FOLLOW_LEAD_GAP_FADE = 2.0   # 到 2 倍的"近距"之外完全回到 -2.0，线
 MIN_ACCEL_SLEW = 1.0         # m/s^2/s，下限本身的变化速率限制，避免阶跃
 
 # --- 静止/低速前车 ---
-SLOW_LEAD_V = 5.0            # m/s，约 18 km/h，低于它完全生效
-SLOW_LEAD_V_FADE = 7.0       # m/s，高于它完全不生效，中间线性过渡
-SLOW_LEAD_COMFORT_FACTOR = 0.8
+# 收紧静止/低速前车舒适制动系数（0.80 -> 0.65），让跟停提前约 1.3~1.9s 平顺介入、降低峰值减速度；
+# 并对慢车权重做“快介入/慢释放”滤波，避免远距视觉<->雷达抖动导致犹豫点刹。
+SLOW_LEAD_V = 5.5            # m/s，约 20 km/h，低于它完全生效
+SLOW_LEAD_V_FADE = 8.5       # m/s，约 30.6 km/h，高于它完全不生效，中间线性过渡
+SLOW_LEAD_COMFORT_FACTOR = 0.65
+SLOW_WEIGHT_TAU_ATTACK = 0.15   # 秒，发现静止/低速前车迅速建立信心
+SLOW_WEIGHT_TAU_RELEASE = 1.50  # 秒，远距视觉/雷达跳变时保持稳定不松脚
 
-# --- 坡度估计 ---
-GRADE_TAU_ATTACK = 1.0       # 估计值变大（进入下坡）时的跟随时间常数，秒
-GRADE_TAU_RELEASE = 4.0      # 估计值变小时的释放时间常数，秒，防抖
-GRADE_MAX = 1.5              # 估计量限幅，m/s^2
-GRADE_MIN_SPEED = 2.0        # 低于这个车速不更新估计（含停车抖动）
-GRADE_DECAY_TAU = 3.0        # 条件不满足时估计值回零的时间常数，秒
+# --- 下坡制动补偿（严格仅下坡制动，禁止负值放大加速） ---
+GRADE_TAU_ATTACK = 2.5       # 进入下坡时的平滑跟随时间常数，秒（防制动迟滞过冲）
+GRADE_TAU_RELEASE = 2.0      # 退出下坡/恢复平路时的释放时间常数，秒
+GRADE_MAX = 0.80             # 估计量限幅，m/s^2（严格 >= 0，绝不为负）
+GRADE_MIN_SPEED = 3.0        # 低于这个车速不更新估计（含停车抖动）
+GRADE_DECAY_TAU = 1.5        # 非制动/条件不满足时估计值回零的时间常数，秒
+GRADE_ACTUATOR_LAG_STEPS = 40   # 0.40s @ 100Hz，抵消车端液压制动响应延迟，消除点刹正反馈
+GRADE_DEADBAND = 0.25        # m/s^2，平路误差死区，避免平路制动被误判为下坡
+GRADE_MAX_CMD_RATE = 0.35    # m/s^3，仅在稳态制动段更新坡度，制动初段斜坡冻结
+GRADE_COMP_SLEW = 0.40       # m/s^2/s，补偿量输出速率上限，杜绝突兀点刹
 
 
 class BrakingAssist:
@@ -65,8 +74,11 @@ class BrakingAssist:
     self._count = 0
     self._load_params()
 
-    self.grade = 0.0        # 估计的坡度加速度，m/s^2，下坡为正
-    self._sent = None       # 上一周期实际下发的加速度命令（补偿后）
+    self.grade = 0.0        # 估计的下坡重力加速度分量，m/s^2，严格 >= 0
+    self._comp_applied = 0.0
+    self._sent_buf: deque[float] = deque(maxlen=GRADE_ACTUATOR_LAG_STEPS + 1)
+    self._prev_cmd: float | None = None
+    self._slow_weight_filt = 0.0
     self.min_bound = A_CRUISE_MIN  # 当前生效的规划减速度下限（带速率限制）
     self.last_debug: dict[str, float] = {}
 
@@ -140,15 +152,20 @@ class BrakingAssist:
       return 0.0
     return max(self._slow_weight(lead.vLead), self._gap_weight(lead.dRel, v_ego))
 
-  def comfort_brake_factor(self, radar_state) -> float:
-    """静止/低速前车时收紧舒适制动，让期望跟车距离变长（按前车速度平滑过渡）。"""
+  def comfort_brake_factor(self, radar_state, dt: float = 0.05) -> float:
+    """静止/低速前车时收紧舒适制动，让期望跟车距离前移（快介入、慢释放，消除犹豫点刹）。"""
     if not self.enable:
+      self._slow_weight_filt = 0.0
       return 1.0
     lead = radar_state.leadOne
     if not lead.status:
-      return 1.0
-    weight = self._slow_weight(lead.vLead)
-    return 1.0 - weight * (1.0 - SLOW_LEAD_COMFORT_FACTOR)
+      raw_w = 0.0
+    else:
+      raw_w = self._slow_weight(lead.vLead)
+    tau = SLOW_WEIGHT_TAU_ATTACK if raw_w > self._slow_weight_filt else SLOW_WEIGHT_TAU_RELEASE
+    alpha = 1.0 - math.exp(-max(dt, 1e-3) / tau)
+    self._slow_weight_filt += alpha * (raw_w - self._slow_weight_filt)
+    return 1.0 - self._slow_weight_filt * (1.0 - SLOW_LEAD_COMFORT_FACTOR)
 
   def min_accel(self, radar_state, v_ego: float, dt: float = 0.05) -> float:
     """规划减速度下限：前车越近/越慢越深，并按速率限制平滑过去。
@@ -165,25 +182,42 @@ class BrakingAssist:
     return self.min_bound
 
   # ------------------------------------------------------------------ 坡度补偿
-  def _update_grade(self, v_ego: float, a_ego: float, gas_pressed: bool,
+  def _update_grade(self, accel_cmd: float, v_ego: float, a_ego: float, gas_pressed: bool,
                     brake_pressed: bool, long_active: bool) -> None:
-    valid = (self.enable and self.enable_grade and long_active and self._sent is not None
-             and v_ego > GRADE_MIN_SPEED and not gas_pressed and not brake_pressed
-             and math.isfinite(a_ego) and math.isfinite(self._sent))
-    if valid:
-      # 用"实际下发的命令"做基准：a_ego - sent >=> g·sin(theta)，与估计值本身无关，
-      # 若改用补偿前的值，补偿会自我抵消、估计收敛到 0。
-      error = max(-self.max_grade, min(self.max_grade, a_ego - self._sent))
-      # 快跟随、慢释放：进入下坡立刻补，退出时慢慢回零，避免来回抖
-      tau = GRADE_TAU_ATTACK if error > self.grade else GRADE_TAU_RELEASE
-      alpha = 1. - math.exp(-DT_CTRL / tau)
-      self.grade += alpha * (error - self.grade)
-    else:
-      # 松开油门/踩刹车/低速时放弃外推，慢慢回零
-      self.grade -= self.grade * (1. - math.exp(-DT_CTRL / GRADE_DECAY_TAU))
+    cmd_rate = (abs(accel_cmd - self._prev_cmd) / DT_CTRL) if self._prev_cmd is not None else 0.0
+    self._prev_cmd = accel_cmd
+
+    if not long_active or gas_pressed or brake_pressed or v_ego <= GRADE_MIN_SPEED:
+      self._sent_buf.clear()
+      self.grade -= self.grade * (1.0 - math.exp(-DT_CTRL / GRADE_DECAY_TAU))
+      self.grade = max(0.0, self.grade)
+      return
+
+    # 严格只在稳态制动区间（accel_cmd < -0.15 且命令变化平缓）估计下坡重力：
+    # 1) 杜绝加速段涡轮/变速箱迟滞引发负 grade 正反馈急加速；
+    # 2) 用 0.40s 延迟的历史下发值对齐液压制动延迟，杜绝平路点刹过冲。
+    lagged_sent = self._sent_buf[0] if len(self._sent_buf) > GRADE_ACTUATOR_LAG_STEPS else None
+    steady_braking = (
+      self.enable and self.enable_grade
+      and lagged_sent is not None
+      and accel_cmd < -0.15 and lagged_sent < -0.15
+      and cmd_rate <= GRADE_MAX_CMD_RATE
+      and math.isfinite(a_ego) and math.isfinite(lagged_sent)
+    )
+    if steady_braking:
+      raw_err = a_ego - lagged_sent
+      # 严格下坡单向 + 平路死区：仅当实测减速度明显弱于预期时才计入正坡度
+      grade_meas = max(0.0, min(self.max_grade, raw_err - GRADE_DEADBAND))
+      tau = GRADE_TAU_ATTACK if grade_meas > self.grade else GRADE_TAU_RELEASE
+      alpha = 1.0 - math.exp(-DT_CTRL / tau)
+      self.grade += alpha * (grade_meas - self.grade)
+    elif accel_cmd >= -0.05:
+      # 退出制动时较快回零，防止残余补偿带入下次轻刹
+      self.grade -= self.grade * (1.0 - math.exp(-DT_CTRL / GRADE_DECAY_TAU))
+    self.grade = max(0.0, min(self.max_grade, self.grade))
 
   def apply(self, accel: float, cs, long_active: bool, limit_min: float, limit_max: float = float('inf')) -> float:
-    """在下发 actuators.accel 之前调用：估计坡度并把它加回请求。"""
+    """在下发 actuators.accel 之前调用：仅在下坡制动时平滑叠加下坡补偿，绝不放大正加速度。"""
     self._count += 1
     if self._count % 100 == 0:
       self._load_params()
@@ -191,18 +225,31 @@ class BrakingAssist:
     if accel is None or not math.isfinite(accel):
       return accel
 
-    self._update_grade(cs.vEgo, cs.aEgo, cs.gasPressed, cs.brakePressed, long_active)
+    accel_f = float(accel)
+    self._update_grade(accel_f, cs.vEgo, cs.aEgo, cs.gasPressed, cs.brakePressed, long_active)
 
-    compensation = self.grade if (self.enable and self.enable_grade) else 0.0
-    out = float(accel) - compensation
+    # 仅在主动制动（accel < -0.05）且开启下坡补偿时施加正补偿，带速率限制杜绝顿挫
+    if self.enable and self.enable_grade and long_active and accel_f < -0.05:
+      # 轻刹区间（-0.05 ~ -0.35）按比例平滑淡入，避免过零点台阶
+      fade = min(1.0, (-accel_f - 0.05) / 0.30)
+      target_comp = max(0.0, self.grade) * fade
+    else:
+      target_comp = 0.0
+
+    step = GRADE_COMP_SLEW * DT_CTRL
+    self._comp_applied += min(max(target_comp - self._comp_applied, -step), step)
+    self._comp_applied = max(0.0, self._comp_applied)
+
+    out = accel_f - self._comp_applied
     if math.isfinite(limit_min):
       out = max(limit_min, out)      # 不请求超出执行层能力的加速度
     if math.isfinite(limit_max):
       out = min(limit_max, out)
-    self._sent = out
+    if long_active and not cs.gasPressed and not cs.brakePressed:
+      self._sent_buf.append(out)
 
     if self._count % 50 == 0:
-      self._publish(float(accel), out, cs)
+      self._publish(accel_f, out, cs)
     return out
 
   def _publish(self, accel: float, out: float, cs) -> None:

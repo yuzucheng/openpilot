@@ -208,9 +208,9 @@ class UnifiedParams:
             #   BrakingAssistEnable: 0/1  整体开关；0 = 完全回到原车纵向，用于对比
             #   GradeCompEnable:     0/1  只关坡度前馈，保留前车提前量与减速度放宽
             #   GradeCompMax:        百分之一个 m/s^2；150 = 1.5（约 8.6° 下坡）
-            "BrakingAssistEnable": 0,
-            "GradeCompEnable": 0,
-            "GradeCompMax": 150,
+            "BrakingAssistEnable": 1,
+            "GradeCompEnable": 1,
+            "GradeCompMax": 80,
         }
 
     def get_bool(self, key, default=False):

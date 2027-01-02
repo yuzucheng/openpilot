@@ -1503,19 +1503,29 @@ class ModelRenderer(Widget):
       thickness = thickness * (1.0 + 0.35 * lc_boost)
       glow_alpha = min(0.75, glow_alpha + 0.24 * lc_boost)
 
-    denom = float(max(1, n - 1))
-    for i in range(n - 1):
+    # Subsample smooth curve to <= 14 vertices (preserving exact near/far endpoints)
+    # to cut ~128 draw_line_ex FFI/GPU calls per frame down to ~26 without visual loss.
+    if n > 14:
+      idxs = np.unique(np.round(np.linspace(0, n - 1, 14)).astype(np.int32))
+      pts = chain[idxs]
+    else:
+      pts = chain
+    m = len(pts)
+    denom = float(max(1, m - 1))
+    p0 = rl.Vector2(0.0, 0.0)
+    p1 = rl.Vector2(0.0, 0.0)
+    glow_th = thickness * 2.55
+    for i in range(m - 1):
       u = (i + 0.5) / denom
-      fade_far = 1.0 if hold_solid_tip else max(0.55, min(1.0, (1.0 - u) / 0.14))
-      seg_fade = fade_far
+      seg_fade = 1.0 if hold_solid_tip else max(0.55, min(1.0, (1.0 - u) / 0.14))
       if seg_fade < 0.04:
         continue
-      p0 = rl.Vector2(float(chain[i][0]), float(chain[i][1]))
-      p1 = rl.Vector2(float(chain[i + 1][0]), float(chain[i + 1][1]))
+      p0.x, p0.y = float(pts[i][0]), float(pts[i][1])
+      p1.x, p1.y = float(pts[i + 1][0]), float(pts[i + 1][1])
       if glow_alpha > 0.03:
         ga = int(round(min(1.0, glow_alpha * seg_fade) * 255.0))
         if ga > 2:
-          rl.draw_line_ex(p0, p1, thickness * 2.55, rl.Color(r, g, b, ga))
+          rl.draw_line_ex(p0, p1, glow_th, rl.Color(r, g, b, ga))
       ca = int(round(min(1.0, alpha * seg_fade) * 255.0))
       if ca > 2:
         rl.draw_line_ex(p0, p1, thickness, rl.Color(r, g, b, ca))
