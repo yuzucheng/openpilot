@@ -255,28 +255,32 @@ def test_neo_hud_renders_all_elements_and_swapped_positions(monkeypatch):
   # Verify core original elements are ALL present
   for expected in ("68", "80", "测速 CAM", "320 m", "D", "norm", "GPS", "N", "E1", "RTE",
                    "14:28", "01-02(Sat)", "eGPU RX9060XT", "64°C", "74%", "42%", "14.1V",
-                   "深南大道右转", "240 m", "交通监控", "推荐 -/4 道", "实验模式 EXP", "2.4", "2.0",
-                   "四角盲区 / BSD", "左前 8.2m", "左后 3.6m", "右前 6.5m", "右后 2.8m"):
+                   "深南大道右转", "240 m", "交通监控", "推荐 -/4 道", "红绿灯", "实验模式 EXP", "2.4", "2.0",
+                   "左前 8.2m", "左后 3.6m", "右前 6.5m", "右后 2.8m"):
     assert expected in rendered_texts, f"Missing expected HUD text: {expected} (got {list(rendered_texts)})"
 
-  # Verify unified Navigation + Lane arrows moved to TOP-LEFT (x < 900, y < 300)
+  # Verify unified Navigation + Lane arrows + Traffic Light live in TOP-LEFT (x < 900, y < 380)
   assert rendered_texts["深南大道右转"][0] < 900
   assert rendered_texts["深南大道右转"][1] < 200
   assert rendered_texts["推荐 -/4 道"][0] < 900
-  assert rendered_texts["推荐 -/4 道"][1] < 300
+  assert rendered_texts["推荐 -/4 道"][1] < 320
+  assert rendered_texts["红绿灯"][0] < 900
+  assert rendered_texts["红绿灯"][1] < 380
 
-  # Verify Core Driving Island moved to BOTTOM-LEFT (x < 600, y > 650)
+  # Verify Core Driving Island lives in BOTTOM-LEFT (x < 600, y > 650)
   assert rendered_texts["68"][0] < 600
   assert rendered_texts["68"][1] > 650
 
-  # Verify TPMS + Experimental Mode Car moved to BOTTOM-RIGHT (x > 1600, y > 650)
+  # Verify TPMS + Experimental Mode Car lives in BOTTOM-RIGHT (x > 1600, y > 650)
   tpms_rect = neo.tpms_card_rect(rect, 1)
   assert tpms_rect.x > 1600 and tpms_rect.y > 700
   assert rendered_texts["实验模式 EXP"][0] > 1600
   assert rendered_texts["实验模式 EXP"][1] > 700
 
-  # Verify BSD frosted sub-capsule sits cleanly below Top-Center traffic light capsule (y ~ 162)
-  assert 120 < rendered_texts["四角盲区 / BSD"][1] < 200
+  # Verify Top-Center is a SINGLE ROW (y < 110) carrying BOTH NOA/ATC status and 4-corner BSD distances
+  assert rendered_texts["左前 8.2m"][1] < 110
+  assert rendered_texts["右后 2.8m"][1] < 110
+  assert "四角盲区 / BSD" not in rendered_texts
 
   # Verify right blindspot amber glow arc was drawn
   assert len(draws["rings"]) >= 3

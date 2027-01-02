@@ -1506,7 +1506,7 @@ class ModelRenderer(Widget):
     denom = float(max(1, n - 1))
     for i in range(n - 1):
       u = (i + 0.5) / denom
-      fade_far = 1.0 if hold_solid_tip else min(1.0, (1.0 - u) / 0.24)
+      fade_far = 1.0 if hold_solid_tip else max(0.55, min(1.0, (1.0 - u) / 0.14))
       seg_fade = fade_far
       if seg_fade < 0.04:
         continue

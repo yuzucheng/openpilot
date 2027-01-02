@@ -343,6 +343,13 @@ class AugmentedRoadView(CameraView):
 
     left_blink = bool(car_state.leftBlinker)
     right_blink = bool(car_state.rightBlinker)
+    try:
+      if sm.valid["amapNavi"]:
+        ext_b = int(getattr(sm["amapNavi"], "extBlinker", 0) or 0)
+        left_blink = left_blink or (ext_b == 1)
+        right_blink = right_blink or (ext_b == 2)
+    except Exception:
+      pass
 
     # ---------- geometry ----------
     top_h = max(0.0, mid_y - gap_half - y)

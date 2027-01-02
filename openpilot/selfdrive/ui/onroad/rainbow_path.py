@@ -253,7 +253,7 @@ class RainbowPathDynamics:
 
   def build_ribbon_gradient_stops(self) -> tuple[list[tuple[int, int, int, int]], list[float]]:
     """Build 20-stop silky RGBA gradient along u in [0=near hood, 1=far tip] (MAX_GRADIENT_COLORS = 20)."""
-    base_alpha = 0.70
+    base_alpha = 0.78
     hold_mode = self.w_hold > 0.5
     n_stops = 20
 
@@ -261,15 +261,17 @@ class RainbowPathDynamics:
     stops: list[float] = []
     for i in range(n_stops):
       u = i / float(n_stops - 1)
-      # Keep solid alpha all the way to the bottom edge (u = 0) and cosine-ease far tip fade (0.30 -> 1.0)
+      # Keep vivid visibility through mid-to-far range (u <= 0.62), then gently soften to 0.36 floor
+      # so the distant path ahead remains clearly legible in daylight instead of disappearing.
       if hold_mode:
-        tf = _clamp((u - 0.35) / 0.65, 0.0, 1.0)
-        fade_far = 1.0 - 0.52 * (tf * tf * (3.0 - 2.0 * tf))
+        tf = _clamp((u - 0.50) / 0.50, 0.0, 1.0)
+        fade_far = 1.0 - 0.38 * (tf * tf * (3.0 - 2.0 * tf))
       else:
-        tf = _clamp((u - 0.30) / 0.70, 0.0, 1.0)
-        fade_far = 0.5 * (1.0 + math.cos(math.pi * tf))
+        tf = _clamp((u - 0.62) / 0.38, 0.0, 1.0)
+        fade_far = 0.42 + 0.58 * (0.5 * (1.0 + math.cos(math.pi * tf)))
       a_mul = fade_far
       if i == n_stops - 1 and not hold_mode:
+        # Feather only the final horizon vertex to 0 so the tip stays crisp without a hard cut-off edge.
         a_mul = 0.0
 
       r, g, b = self.eval_rgb(u)
@@ -283,9 +285,9 @@ class RainbowPathDynamics:
     lc_pulse = 0.55 + 0.45 * math.sin(self.pulse_t * 9.0)
     return RailVisual(
       rgb=self.arrow_rgb(),
-      alpha=0.88,
-      thickness=2.8,
-      glow_alpha=0.28,
+      alpha=0.94,
+      thickness=3.4,
+      glow_alpha=0.38,
       left_boost=self.w_lc_left * lc_pulse,
       right_boost=self.w_lc_right * lc_pulse,
     )
@@ -372,7 +374,7 @@ class RainbowPathDynamics:
         continue
 
       fade_near = _clamp((f_base_in - 0.15) / 1.1, 0.0, 1.0)
-      fade_far = _clamp((span_idx - 0.25 - f_tip) / max(1.6, span_idx * 0.20), 0.0, 1.0)
+      fade_far = 0.48 + 0.52 * _clamp((span_idx - 0.25 - f_tip) / max(1.4, span_idx * 0.18), 0.0, 1.0)
       fade = fade_near * fade_far
       if fade < 0.06:
         continue
@@ -384,7 +386,7 @@ class RainbowPathDynamics:
       p4 = sample_pt(f_tip_in, 0.50)
       p5 = sample_pt(f_base_in, 0.21)
 
-      if abs(p2[0] - p0[0]) < 10.0:
+      if abs(p2[0] - p0[0]) < 6.0:
         continue
 
       left_quad = _as_pts([p5, p0, p1, p4])
