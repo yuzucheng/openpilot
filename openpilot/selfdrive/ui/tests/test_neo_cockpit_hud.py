@@ -48,6 +48,9 @@ def _load_neo_env(monkeypatch):
   raylib.draw_rectangle_gradient_v = lambda *a, **k: None
   raylib.draw_rectangle = lambda *a, **k: None
   raylib.draw_circle = lambda *a, **k: None
+  raylib.draw_circle_lines = lambda *a, **k: None
+  raylib.draw_line_ex = lambda *a, **k: None
+  raylib.draw_triangle = lambda *a, **k: None
   raylib.draw_ring = lambda center, r1, r2, s, e, seg, col: draws["rings"].append((center.x, center.y, s, e, col))
   raylib.draw_rectangle_rounded = lambda r, *a: draws["boxes"].append((r.x, r.y, r.width, r.height))
   raylib.draw_rectangle_rounded_lines_ex = lambda *a, **k: None
@@ -57,6 +60,8 @@ def _load_neo_env(monkeypatch):
     aEgo=0.6,
     leftBlindspot=False,
     rightBlindspot=True,
+    leftBlinker=True,
+    rightBlinker=False,
     tpms=SimpleNamespace(fl=35.0, fr=35.0, rl=36.0, rr=29.0),
     gearShifter="drive",
     gearStep=0,
@@ -109,6 +114,15 @@ def _load_neo_env(monkeypatch):
     usbgpu_startup_failed=False,
   )
 
+  fake_amap_view = SimpleNamespace(
+    ext_blinker=0,
+    left_device=1,
+    right_device=1,
+    has_distance=True,
+    distances={"lf": (1, 8.2), "lb": (1, 3.6), "rf": (1, 6.5), "rb": (1, 2.8)},
+    blind=lambda side: (8 | 32 | 1) if side == "right" else 0,
+    device=lambda side: 1,
+  )
   stubs = {
     "pyray": raylib,
     "openpilot.selfdrive.carrot.deceleration_source": SimpleNamespace(format_vehicle_navi_junction=lambda *a: ""),
@@ -117,9 +131,14 @@ def _load_neo_env(monkeypatch):
       format_hud_telemetry=lambda tel: ("eGPU RX9060XT", "20Hz · 38ms · 52°C", "ok"),
     ),
     "openpilot.selfdrive.ui.amapnavi_overlay": SimpleNamespace(
-      draw_bsd_panel=lambda sm, rect, font=None, top_y=None: draws["bsd"].append(top_y),
+      BLIND_FRONT=16, BLIND_REAR=32, BLIND_SOLID_LINE=8, BLINKER_LEFT=1, BLINKER_RIGHT=2,
+      DEVICE_LIDAR=1, SHOOT_FLAG="/tmp/nonexistent_shoot_flag",
+      _front_blind=lambda sm: {"left": False, "right": False},
+      _radar_side_leads=lambda sm: {"left": (False, 0.0), "right": (False, 0.0)},
+      _stock_blindspots=lambda sm: {"left": False, "right": True},
+      icon_color=lambda b: Color(239, 68, 68, 255),
       ext_state_from=lambda sm: 1,
-      read_amapnavi=lambda sm: None,
+      read_amapnavi=lambda sm: fake_amap_view,
     ),
     "openpilot.selfdrive.ui.big_model_badge": SimpleNamespace(draw=lambda *a: None),
     "openpilot.selfdrive.ui.carrot_gps_badge": SimpleNamespace(phone_gps_active=lambda: False),
@@ -236,14 +255,15 @@ def test_neo_hud_renders_all_elements_and_swapped_positions(monkeypatch):
   # Verify core original elements are ALL present
   for expected in ("68", "80", "测速 CAM", "320 m", "D", "norm", "GPS", "N", "E1", "RTE",
                    "14:28", "01-02(Sat)", "eGPU RX9060XT", "64°C", "74%", "42%", "14.1V",
-                   "深南大道右转", "240 m", "交通监控", "- / 4 道", "实验模式 EXP", "2.4", "2.0"):
+                   "深南大道右转", "240 m", "交通监控", "推荐 -/4 道", "实验模式 EXP", "2.4", "2.0",
+                   "四角盲区 / BSD", "左前 8.2m", "左后 3.6m", "右前 6.5m", "右后 2.8m"):
     assert expected in rendered_texts, f"Missing expected HUD text: {expected} (got {list(rendered_texts)})"
 
-  # Verify unified Navigation + Lane arrows moved to TOP-LEFT (x < 900, y < 400)
+  # Verify unified Navigation + Lane arrows moved to TOP-LEFT (x < 900, y < 300)
   assert rendered_texts["深南大道右转"][0] < 900
   assert rendered_texts["深南大道右转"][1] < 200
-  assert rendered_texts["- / 4 道"][0] < 900
-  assert rendered_texts["- / 4 道"][1] < 400
+  assert rendered_texts["推荐 -/4 道"][0] < 900
+  assert rendered_texts["推荐 -/4 道"][1] < 300
 
   # Verify Core Driving Island moved to BOTTOM-LEFT (x < 600, y > 650)
   assert rendered_texts["68"][0] < 600
@@ -255,8 +275,8 @@ def test_neo_hud_renders_all_elements_and_swapped_positions(monkeypatch):
   assert rendered_texts["实验模式 EXP"][0] > 1600
   assert rendered_texts["实验模式 EXP"][1] > 700
 
-  # Verify BSD panel sits cleanly below Top-Center traffic light capsule (top_y == 132)
-  assert draws["bsd"] == [132]
+  # Verify BSD frosted sub-capsule sits cleanly below Top-Center traffic light capsule (y ~ 162)
+  assert 120 < rendered_texts["四角盲区 / BSD"][1] < 200
 
   # Verify right blindspot amber glow arc was drawn
   assert len(draws["rings"]) >= 3

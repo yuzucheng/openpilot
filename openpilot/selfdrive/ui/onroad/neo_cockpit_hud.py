@@ -36,7 +36,21 @@ import pyray as rl
 
 from openpilot.selfdrive.carrot.deceleration_source import format_vehicle_navi_junction
 from openpilot.selfdrive.modeld.egpu_telemetry import format_hud_telemetry, read_egpu_telemetry
-from openpilot.selfdrive.ui.amapnavi_overlay import draw_bsd_panel, ext_state_from, read_amapnavi
+from openpilot.selfdrive.ui.amapnavi_overlay import (
+  BLIND_FRONT,
+  BLIND_REAR,
+  BLIND_SOLID_LINE,
+  BLINKER_LEFT,
+  BLINKER_RIGHT,
+  DEVICE_LIDAR,
+  SHOOT_FLAG,
+  _front_blind,
+  _radar_side_leads,
+  _stock_blindspots,
+  ext_state_from,
+  icon_color,
+  read_amapnavi,
+)
 from openpilot.selfdrive.ui.big_model_badge import draw as draw_model_progress
 from openpilot.selfdrive.ui.carrot_gps_badge import phone_gps_active
 from openpilot.selfdrive.ui.signal_status import draw_signal_assist, draw_signal_pause, signal_detection_paused
@@ -144,6 +158,8 @@ class NeoCockpitHud:
       self._car_tex = None
     self._tl_shm_t = 0.0
     self._tl_shm: dict | None = None
+    self._navi_tl_t = 0.0
+    self._navi_tl: dict | None = None
     self._tmp_rect = rl.Rectangle(0.0, 0.0, 0.0, 0.0)
 
   @staticmethod
@@ -191,6 +207,36 @@ class NeoCockpitHud:
     tl_key = None
     if tl_shm is not None:
       tl_key = (tl_shm.get("state"), tl_shm.get("countdown"), tuple(tl_shm.get("arrows_key", ())))
+    navi_tl = self._read_navi_tl()
+    navi_tl_key = (navi_tl["lamp"], navi_tl["remain"]) if navi_tl is not None else None
+
+    blinker_key = (False, False, 0)
+    try:
+      cs = sm["carState"]
+      view = read_amapnavi(sm)
+      ext_b = view.ext_blinker if view is not None else 0
+      blinker_key = (bool(cs.leftBlinker), bool(cs.rightBlinker), int(ext_b))
+    except Exception:
+      pass
+
+    bsd_key = None
+    try:
+      view = read_amapnavi(sm)
+      stock = _stock_blindspots(sm)
+      front = _front_blind(sm)
+      leads = _radar_side_leads(sm)
+      bsd_key = (
+        stock["left"], stock["right"], front["left"], front["right"],
+        round(leads["left"][1], 1) if leads["left"][0] else None,
+        round(leads["right"][1], 1) if leads["right"][0] else None,
+        view.blind("left") if view else 0,
+        view.blind("right") if view else 0,
+        {k: round(v[1], 1) for k, v in view.distances.items() if v[0]} if view else None,
+      )
+      if bsd_key[-1] is not None:
+        bsd_key = bsd_key[:-1] + (tuple(sorted(bsd_key[-1].items())),)
+    except Exception:
+      pass
 
     cm = None
     try:
@@ -224,6 +270,9 @@ class NeoCockpitHud:
       a_bucket,
       lead_key,
       tl_key,
+      navi_tl_key,
+      blinker_key,
+      bsd_key,
       nav_key,
       hud._show_device_state,
       hud._show_date_time,
@@ -261,6 +310,105 @@ class NeoCockpitHud:
     except Exception:
       self._tl_shm = None
       return None
+
+  def _read_navi_tl(self) -> dict | None:
+    """Read AmapNavi 7714 traffic light + countdown from params_memory ('TrafficLight')."""
+    now = time.monotonic()
+    if now - self._navi_tl_t < TL_SHM_REFRESH_S:
+      return self._navi_tl
+    self._navi_tl_t = now
+    try:
+      pm = getattr(ui_state, "params_memory", None)
+      if pm is None:
+        self._navi_tl = None
+        return None
+      raw = pm.get("TrafficLight", encoding="utf-8")
+      if not raw:
+        self._navi_tl = None
+        return None
+      d = json.loads(raw)
+      lamp = str(d.get("lamp", "")).strip().lower()
+      remain = int(d.get("remain", 0))
+      ts = float(d.get("ts", 0.0))
+      if not lamp or remain <= 0:
+        self._navi_tl = None
+        return None
+      age = (now - ts) if ts > 0.0 else 0.0
+      if age > 4.0 or age < -2.0:
+        self._navi_tl = None
+        return None
+      live_remain = max(1, int(round(remain - max(0.0, age))))
+      self._navi_tl = {"lamp": lamp, "remain": live_remain, "distance": int(d.get("distance", 0) or 0)}
+      return self._navi_tl
+    except Exception:
+      self._navi_tl = None
+      return None
+
+  @staticmethod
+  def _draw_vector_arrow(kind: str, cx: float, cy: float, size: float, color: rl.Color) -> None:
+    """Pure Raylib geometric arrows (zero font glyph dependency)."""
+    s = size * 0.5
+    th = max(2.5, size * 0.14)
+    if kind == "straight":
+      rl.draw_line_ex(rl.Vector2(cx, cy + s), rl.Vector2(cx, cy - s * 0.55), th, color)
+      rl.draw_triangle(
+        rl.Vector2(cx, cy - s),
+        rl.Vector2(cx - s * 0.58, cy - s * 0.15),
+        rl.Vector2(cx + s * 0.58, cy - s * 0.15),
+        color,
+      )
+    elif kind == "left":
+      rl.draw_line_ex(rl.Vector2(cx + s * 0.35, cy + s), rl.Vector2(cx + s * 0.35, cy - s * 0.25), th, color)
+      rl.draw_line_ex(rl.Vector2(cx + s * 0.35, cy - s * 0.25), rl.Vector2(cx - s * 0.45, cy - s * 0.25), th, color)
+      rl.draw_triangle(
+        rl.Vector2(cx - s * 0.95, cy - s * 0.25),
+        rl.Vector2(cx - s * 0.20, cy + s * 0.28),
+        rl.Vector2(cx - s * 0.20, cy - s * 0.78),
+        color,
+      )
+    elif kind == "right":
+      rl.draw_line_ex(rl.Vector2(cx - s * 0.35, cy + s), rl.Vector2(cx - s * 0.35, cy - s * 0.25), th, color)
+      rl.draw_line_ex(rl.Vector2(cx - s * 0.35, cy - s * 0.25), rl.Vector2(cx + s * 0.45, cy - s * 0.25), th, color)
+      rl.draw_triangle(
+        rl.Vector2(cx + s * 0.95, cy - s * 0.25),
+        rl.Vector2(cx + s * 0.20, cy - s * 0.78),
+        rl.Vector2(cx + s * 0.20, cy + s * 0.28),
+        color,
+      )
+    elif kind == "turn_left":
+      # Horizontal bold left turn-signal arrow
+      rl.draw_line_ex(rl.Vector2(cx + s * 0.85, cy), rl.Vector2(cx - s * 0.20, cy), th * 1.4, color)
+      rl.draw_triangle(
+        rl.Vector2(cx - s * 0.95, cy),
+        rl.Vector2(cx - s * 0.05, cy + s * 0.72),
+        rl.Vector2(cx - s * 0.05, cy - s * 0.72),
+        color,
+      )
+    elif kind == "turn_right":
+      # Horizontal bold right turn-signal arrow
+      rl.draw_line_ex(rl.Vector2(cx - s * 0.85, cy), rl.Vector2(cx + s * 0.20, cy), th * 1.4, color)
+      rl.draw_triangle(
+        rl.Vector2(cx + s * 0.95, cy),
+        rl.Vector2(cx + s * 0.05, cy - s * 0.72),
+        rl.Vector2(cx + s * 0.05, cy + s * 0.72),
+        color,
+      )
+    elif kind == "up":
+      rl.draw_line_ex(rl.Vector2(cx, cy + s * 0.75), rl.Vector2(cx, cy - s * 0.35), th, color)
+      rl.draw_triangle(
+        rl.Vector2(cx, cy - s * 0.85),
+        rl.Vector2(cx - s * 0.55, cy),
+        rl.Vector2(cx + s * 0.55, cy),
+        color,
+      )
+    elif kind == "down":
+      rl.draw_line_ex(rl.Vector2(cx, cy - s * 0.75), rl.Vector2(cx, cy + s * 0.35), th, color)
+      rl.draw_triangle(
+        rl.Vector2(cx, cy + s * 0.85),
+        rl.Vector2(cx + s * 0.55, cy),
+        rl.Vector2(cx - s * 0.55, cy),
+        color,
+      )
 
   def _draw_box(self, x: float, y: float, w: float, h: float, fill: rl.Color,
                 border: rl.Color | None = None, radius: float = 22.0, thickness: float = 2.0) -> None:
@@ -325,8 +473,8 @@ class NeoCockpitHud:
     if top_right_bottom > 0:
       draw_model_progress(rect, hud._font_semi_bold)
 
-    # 4-Corner BSD & Radar panel cleanly below Top-Center traffic light capsule
-    draw_bsd_panel(ui_state.sm, rect, font=hud._font_display, top_y=int(rect.y + 102))
+    # Frosted 4-Corner BSD & Radar Sub-Capsule cleanly below Top-Center capsule
+    self._draw_top_center_bsd_capsule(hud, rect)
 
   # ------------------------------------------------------------------ 1. Bottom-Left Core Driving Island
   def _draw_bottom_left_driving_island(self, hud, rect: rl.Rectangle) -> None:
@@ -575,53 +723,70 @@ class NeoCockpitHud:
         self._draw_box(mid_x - fill_w, y, fill_w, h, RED_SOLID, radius=h * 0.5, thickness=0.0)
     rl.draw_rectangle(int(mid_x - 1), int(y - 1), 2, int(h + 2), rl.Color(255, 255, 255, 190))
 
-  # ------------------------------------------------------------------ 2. Top-Center Traffic Light + Status
+  # ------------------------------------------------------------------ 2. Top-Center Traffic Light + Status + Turn Signals
   def _draw_top_center_tl_and_status(self, hud, rect: rl.Rectangle) -> None:
     sm = ui_state.sm
     center_x = rect.x + rect.width * 0.5
     y0 = rect.y + 20.0
     h = 68.0
 
-    # Gather traffic light items
+    # Gather traffic light items: (arrow_kind_or_none, text, bg, fg)
     paused = signal_detection_paused(sm)
     tl_state = hud._get_traffic_state()
     tl_carrot = hud._get_traffic_state_carrot()
     tl_shm = self._read_tl_shm()
+    navi_tl = self._read_navi_tl()
 
-    # Build multi-arrow badges from /dev/shm if fresh, otherwise fallback to native trafficState
-    tl_items: list[tuple[str, rl.Color, rl.Color]] = []
+    tl_items: list[tuple[str | None, str, rl.Color, rl.Color]] = []
     if paused:
-      tl_items.append(("信号暂停", TILE_BG, TEXT_MUTED))
+      tl_items.append((None, "信号暂停", TILE_BG, TEXT_MUTED))
     else:
+      # 1) Multi-arrow vision + countdown from /dev/shm (highest detail)
       if tl_shm is not None:
         arrows = tl_shm.get("arrows")
         countdown = tl_shm.get("countdown")
-        cd_s = f" {int(countdown)}s" if isinstance(countdown, (int, float)) and 0 < countdown <= 199 else ""
+        cd_s = f" {int(countdown):02d}s" if isinstance(countdown, (int, float)) and 0 < countdown <= 199 else ""
         if isinstance(arrows, dict) and arrows:
           for k, lbl in (("straight", "直行"), ("left", "左转"), ("right", "右转")):
             st = str(arrows.get(k, "")).lower()
             if st == "green":
-              tl_items.append((f"{lbl}{cd_s}", EMERALD_BG, EMERALD))
+              tl_items.append((k, f"{lbl}{cd_s}", EMERALD_BG, EMERALD))
             elif st == "red":
-              tl_items.append((f"{lbl}{cd_s}", RED_BG, RED))
+              tl_items.append((k, f"{lbl}{cd_s}", RED_BG, RED))
             elif st == "yellow":
-              tl_items.append((f"{lbl}{cd_s}", AMBER_BG, AMBER))
+              tl_items.append((k, f"{lbl}{cd_s}", AMBER_BG, AMBER))
         elif tl_shm.get("state") in ("red", "green", "yellow"):
           st = tl_shm["state"]
           if st == "green":
-            tl_items.append((f"绿灯{cd_s}", EMERALD_BG, EMERALD))
+            tl_items.append(("straight", f"直行{cd_s}", EMERALD_BG, EMERALD))
           elif st == "red":
-            tl_items.append((f"红灯{cd_s}", RED_BG, RED))
+            tl_items.append(("straight", f"红灯{cd_s}", RED_BG, RED))
           else:
-            tl_items.append((f"黄灯{cd_s}", AMBER_BG, AMBER))
+            tl_items.append(("straight", f"黄灯{cd_s}", AMBER_BG, AMBER))
 
+      # 2) AmapNavi 7714 TrafficLight countdown from params_memory
+      if not tl_items and navi_tl is not None:
+        lamp = navi_tl["lamp"]
+        sec_s = f" {navi_tl['remain']:02d}s"
+        if lamp == "green":
+          tl_items.append(("straight", f"直行{sec_s}", EMERALD_BG, EMERALD))
+        elif lamp == "red":
+          tl_items.append(("straight", f"红灯{sec_s}", RED_BG, RED))
+        elif lamp == "left":
+          tl_items.append(("left", f"左转{sec_s}", EMERALD_BG, EMERALD))
+        elif lamp == "right":
+          tl_items.append(("right", f"右转{sec_s}", EMERALD_BG, EMERALD))
+        elif lamp == "uturn":
+          tl_items.append(("left", f"掉头{sec_s}", AMBER_BG, AMBER))
+
+      # 3) Native Carrot / Vision trafficState fallback (1=red, 2=green, 3=left green)
       if not tl_items:
-        red_on = (tl_state == 1) or (tl_carrot == 1)
-        green_on = (tl_state == 2) or (tl_carrot == 2)
-        if red_on:
-          tl_items.append(("红灯停" if tl_carrot == 1 else "前方红灯", RED_BG, RED))
-        elif green_on:
-          tl_items.append(("绿灯行" if tl_carrot == 2 else "前方绿灯", EMERALD_BG, EMERALD))
+        if tl_carrot == 1 or tl_state == 1:
+          tl_items.append((None, "红灯停" if tl_carrot == 1 else "前方红灯", RED_BG, RED))
+        elif tl_carrot == 2 or tl_state == 2:
+          tl_items.append((None, "绿灯行" if tl_carrot == 2 else "前方绿灯", EMERALD_BG, EMERALD))
+        elif tl_state == 3:
+          tl_items.append(("left", "左转绿灯", EMERALD_BG, EMERALD))
 
     # Driving engagement / ATC status text
     atc_type = ""
@@ -631,7 +796,7 @@ class NeoCockpitHud:
       pass
     if ui_state.status == UIStatus.ENGAGED:
       st_txt = "ATC 变道中" if atc_type and "prepare" not in atc_type else (
-        "ATC 准备变道" if "prepare" in atc_type else "智驾已激活"
+        "ATC 准备变道" if "prepare" in atc_type else "NOA 已激活"
       )
       st_bg, st_col = EMERALD_BG, EMERALD
     elif ui_state.status == UIStatus.OVERRIDE:
@@ -640,41 +805,182 @@ class NeoCockpitHud:
       st_txt, st_bg, st_col = "智驾待机", TILE_BG, TEXT_MUTED
 
     # Measure total capsule width
-    pad = 16.0
+    pad = 18.0
     gap = 10.0
+    show_tl_label = bool(tl_items) and not paused
+    lbl_w = measure_text_cached(hud._font_display, "红绿灯", 20.0).x if show_tl_label else 0.0
     item_widths: list[float] = []
-    for txt, _, _ in tl_items:
-      item_widths.append(measure_text_cached(hud._font_display, txt, 24.0).x + 28.0)
-    st_w = measure_text_cached(hud._font_display, st_txt, 23.0).x + 28.0
+    for akind, txt, _, _ in tl_items:
+      aw = 24.0 if akind is not None else 0.0
+      item_widths.append(measure_text_cached(hud._font_display, txt, 24.0).x + 26.0 + aw)
+    st_w = measure_text_cached(hud._font_display, st_txt, 22.0).x + 26.0
 
-    # Reserve 48px on left for native signal_assist/pause indicator icon when relevant
-    has_icon = paused or tl_state in (1, 2) or tl_carrot in (1, 2)
-    icon_w = 50.0 if has_icon else 0.0
-    total_w = pad * 2.0 + icon_w + st_w + sum(item_widths) + gap * (len(item_widths) + (1 if has_icon else 0))
-    total_w = max(210.0, min(total_w, 780.0))
+    has_icon = paused or (not show_tl_label and (tl_state in (1, 2) or tl_carrot in (1, 2)))
+    icon_w = 48.0 if has_icon else 0.0
+    total_w = (pad * 2.0 + icon_w + (lbl_w + gap if show_tl_label else 0.0) +
+               st_w + sum(item_widths) + gap * (len(item_widths) + (1 if has_icon else 0)))
+    total_w = max(210.0, min(total_w, 820.0))
 
     x0 = center_x - total_w * 0.5
-    self._draw_box(x0, y0, total_w, h, GLASS_BG, border=GLASS_BORDER, radius=20.0, thickness=1.5)
+    self._draw_box(x0, y0, total_w, h, GLASS_BG, border=GLASS_BORDER, radius=22.0, thickness=1.5)
 
     cur_x = x0 + pad
     cy = y0 + h * 0.5
     if has_icon:
-      icx = cur_x + 22.0
+      icx = cur_x + 20.0
       if paused:
         draw_signal_pause(icx, cy, 20.0)
       else:
         if tl_carrot == 1 or tl_state == 1:
-          hud._draw_texture_rect(hud._traffic_red_icon, icx - 21.0, cy - 21.0, 42.0, 42.0)
+          hud._draw_texture_rect(hud._traffic_red_icon, icx - 20.0, cy - 20.0, 40.0, 40.0)
         elif tl_carrot == 2 or tl_state == 2:
-          hud._draw_texture_rect(hud._traffic_green_icon, icx - 21.0, cy - 21.0, 42.0, 42.0)
-        draw_signal_assist(sm, icx, cy, 22.0)
+          hud._draw_texture_rect(hud._traffic_green_icon, icx - 20.0, cy - 20.0, 40.0, 40.0)
+        draw_signal_assist(sm, icx, cy, 21.0)
       cur_x += icon_w + gap
 
-    for (txt, bg, fg), iw in zip(tl_items, item_widths):
-      self._draw_chip(txt, cur_x, y0 + 12.0, 44.0, bg, fg, hud._font_display, font_size=24.0, border=fg, pad_x=14.0)
+    if show_tl_label:
+      self._draw_text("红绿灯", cur_x, cy, 20.0, TEXT_MUTED, hud._font_display, align="left_center")
+      cur_x += lbl_w + gap
+
+    for (akind, txt, bg, fg), iw in zip(tl_items, item_widths):
+      self._draw_box(cur_x, y0 + 11.0, iw, 46.0, bg, border=fg, radius=12.0, thickness=1.6)
+      if akind is not None:
+        self._draw_vector_arrow(akind, cur_x + 20.0, cy, 22.0, fg)
+        self._draw_text(txt, cur_x + 36.0, cy, 24.0, fg, hud._font_bold, align="left_center",
+                        border_width=0.8, shadow_offset=1.5)
+      else:
+        self._draw_text(txt, cur_x + iw * 0.5, cy, 24.0, fg, hud._font_bold, align="center",
+                        border_width=0.8, shadow_offset=1.5)
       cur_x += iw + gap
 
-    self._draw_chip(st_txt, cur_x, y0 + 12.0, 44.0, st_bg, st_col, hud._font_display, font_size=23.0, border=st_col, pad_x=14.0)
+    self._draw_chip(st_txt, cur_x, y0 + 12.0, 44.0, st_bg, st_col, hud._font_display,
+                    font_size=22.0, border=st_col, pad_x=13.0)
+
+    # Left / Right Vehicle Turn Signal Lamps flanking the Top-Center capsule
+    left_on = False
+    right_on = False
+    try:
+      cs = sm["carState"]
+      left_on = bool(cs.leftBlinker)
+      right_on = bool(cs.rightBlinker)
+    except Exception:
+      pass
+    try:
+      view = read_amapnavi(sm)
+      if view is not None:
+        left_on = left_on or (view.ext_blinker == BLINKER_LEFT)
+        right_on = right_on or (view.ext_blinker == BLINKER_RIGHT)
+    except Exception:
+      pass
+
+    blink_bright = hud._blink_timer <= 8
+    lamp_w, lamp_h = 68.0, 56.0
+    lamp_y = y0 + (h - lamp_h) * 0.5
+    if left_on:
+      lx = x0 - lamp_w - 12.0
+      l_fill = rl.Color(22, 163, 74, 215 if blink_bright else 75)
+      l_bd = EMERALD if blink_bright else rl.Color(52, 211, 153, 120)
+      l_col = rl.Color(255, 255, 255, 255 if blink_bright else 135)
+      self._draw_box(lx, lamp_y, lamp_w, lamp_h, l_fill, border=l_bd, radius=16.0, thickness=2.0)
+      self._draw_vector_arrow("turn_left", lx + lamp_w * 0.5, cy, 32.0, l_col)
+    if right_on:
+      rx = x0 + total_w + 12.0
+      r_fill = rl.Color(22, 163, 74, 215 if blink_bright else 75)
+      r_bd = EMERALD if blink_bright else rl.Color(52, 211, 153, 120)
+      r_col = rl.Color(255, 255, 255, 255 if blink_bright else 135)
+      self._draw_box(rx, lamp_y, lamp_w, lamp_h, r_fill, border=r_bd, radius=16.0, thickness=2.0)
+      self._draw_vector_arrow("turn_right", rx + lamp_w * 0.5, cy, 32.0, r_col)
+
+  # ------------------------------------------------------------------ 2b. Frosted 4-Corner BSD & Radar Sub-Capsule
+  def _draw_top_center_bsd_capsule(self, hud, rect: rl.Rectangle) -> None:
+    # Preserve /tmp/shoot screenshot trigger from amapnavi_overlay
+    if os.path.exists(SHOOT_FLAG):
+      try:
+        os.remove(SHOOT_FLAG)
+        rl.take_screenshot(f"/tmp/shot_{int(time.time() * 1000)}.png")
+      except Exception:
+        pass
+
+    sm = ui_state.sm
+    view = read_amapnavi(sm)
+    stock = _stock_blindspots(sm)
+    front = _front_blind(sm)
+    leads = _radar_side_leads(sm)
+
+    has_view = view is not None and (
+      view.blind("left") or view.blind("right") or view.left_device or view.right_device or view.has_distance
+    )
+    has_any = (has_view or stock["left"] or stock["right"] or front["left"] or front["right"]
+               or leads["left"][0] or leads["right"][0])
+    if not has_any:
+      return
+
+    center_x = rect.x + rect.width * 0.5
+    w = 640.0
+    h = 68.0
+    x0 = center_x - w * 0.5
+    y0 = rect.y + 98.0
+    cy = y0 + h * 0.5
+
+    self._draw_box(x0, y0, w, h, GLASS_BG, border=GLASS_BORDER, radius=20.0, thickness=1.5)
+    self._draw_text("四角盲区 / BSD", center_x, cy, 18.0, TEXT_DIM, hud._font_display, align="center")
+
+    def _side_info(side: str):
+      f_key, r_key = ("lf", "lb") if side == "left" else ("rf", "rb")
+      f_valid, f_dist = (view.distances.get(f_key, (0, 0.0)) if view is not None else (0, 0.0))
+      r_valid, r_dist = (view.distances.get(r_key, (0, 0.0)) if view is not None else (0, 0.0))
+      if not f_valid and leads[side][0]:
+        f_valid, f_dist = 1, leads[side][1]
+      blind = view.blind(side) if view is not None else 0
+      dev = view.device(side) if view is not None else 0
+      solid = bool(blind & BLIND_SOLID_LINE)
+      return f_valid, f_dist, r_valid, r_dist, blind, dev, solid
+
+    def _draw_side_badge(cx: float, side: str, blind: int, dev: int) -> None:
+      rad = 18.0
+      if blind & ~BLIND_SOLID_LINE:
+        rl.draw_circle(int(cx), int(cy), rad, icon_color(blind))
+        rl.draw_circle_lines(int(cx), int(cy), rad, AMBER)
+        if blind & BLIND_FRONT:
+          self._draw_vector_arrow("up", cx, cy, 18.0, TEXT_PRIMARY)
+        elif blind & BLIND_REAR:
+          self._draw_vector_arrow("down", cx, cy, 18.0, AMBER)
+      elif stock[side]:
+        rl.draw_circle(int(cx), int(cy), rad, RED_SOLID)
+        rl.draw_circle_lines(int(cx), int(cy), rad, AMBER)
+        self._draw_vector_arrow("down", cx, cy, 18.0, AMBER)
+      elif front[side]:
+        rl.draw_circle(int(cx), int(cy), rad, AMBER)
+        self._draw_vector_arrow("up", cx, cy, 18.0, RED_SOLID)
+      elif (dev & DEVICE_LIDAR) or leads[side][0]:
+        ring_col = BLUE if (dev & DEVICE_LIDAR) else AMBER
+        rl.draw_circle(int(cx), int(cy), rad, rl.Color(59, 130, 246, 55))
+        rl.draw_ring(rl.Vector2(cx, cy), rad - 4.5, rad, 0.0, 360.0, 24, ring_col)
+        rl.draw_circle_lines(int(cx), int(cy), 7.0, ring_col)
+
+    # Left side
+    lf_ok, lf_d, lb_ok, lb_d, l_bl, l_dev, l_solid = _side_info("left")
+    if lf_ok:
+      col = RED if lf_d < 4.0 else AMBER
+      self._draw_text(f"左前 {lf_d:.1f}m", x0 + 148.0, y0 + 19.0, 19.0, col, hud._font_semi_bold, align="right_center")
+    if lb_ok:
+      col = RED if lb_d < 4.0 else AMBER
+      self._draw_text(f"左后 {lb_d:.1f}m", x0 + 148.0, y0 + 48.0, 19.0, col, hud._font_semi_bold, align="right_center")
+    _draw_side_badge(x0 + 178.0, "left", l_bl, l_dev)
+    if l_solid:
+      self._draw_box(x0 + 210.0, y0 + 12.0, 6.0, h - 24.0, AMBER, radius=3.0, thickness=0.0)
+
+    # Right side
+    rf_ok, rf_d, rb_ok, rb_d, r_bl, r_dev, r_solid = _side_info("right")
+    if r_solid:
+      self._draw_box(x0 + w - 216.0, y0 + 12.0, 6.0, h - 24.0, AMBER, radius=3.0, thickness=0.0)
+    _draw_side_badge(x0 + w - 178.0, "right", r_bl, r_dev)
+    if rf_ok:
+      col = RED if rf_d < 4.0 else AMBER
+      self._draw_text(f"右前 {rf_d:.1f}m", x0 + w - 148.0, y0 + 19.0, 19.0, col, hud._font_semi_bold, align="left_center")
+    if rb_ok:
+      col = RED if rb_d < 4.0 else AMBER
+      self._draw_text(f"右后 {rb_d:.1f}m", x0 + w - 148.0, y0 + 48.0, 19.0, col, hud._font_semi_bold, align="left_center")
 
   # ------------------------------------------------------------------ 3. Top-Right Hardware, Date/Time & eGPU
   def _egpu_badge_info(self) -> tuple[str, str, rl.Color] | None:
@@ -790,7 +1096,7 @@ class NeoCockpitHud:
 
     return y0 + h
 
-  # ------------------------------------------------------------------ 4. Top-Left Unified Navigation + Merged Lane Arrows
+  # ------------------------------------------------------------------ 4. Top-Left Unified Navigation + Merged Lane Arrows (Compact Square-Icon Layout)
   def _draw_top_left_navigation_merged(self, hud, rect: rl.Rectangle) -> None:
     tbt = hud._get_turn_info_hud_data()
     tbt_visible = (tbt["n_go_pos_dist"] > 0 and tbt["n_go_pos_time"] > 0) or (
@@ -804,10 +1110,11 @@ class NeoCockpitHud:
 
     x0 = rect.x + 24.0
     y0 = rect.y + 20.0
-    card_w = min(650.0, rect.width * 0.33)
-    tbt_section_h = 212.0 if tbt_visible else 0.0
-    lane_section_h = 92.0 if lane_visible else 0.0
-    divider_h = 12.0 if (tbt_visible and lane_visible) else 0.0
+    card_w = min(560.0, rect.width * 0.28)
+    has_sdi = bool(tbt["sdi_descr"])
+    tbt_section_h = (158.0 if has_sdi else 132.0) if tbt_visible else 0.0
+    lane_section_h = 84.0 if lane_visible else 0.0
+    divider_h = 10.0 if (tbt_visible and lane_visible) else 0.0
     total_h = tbt_section_h + divider_h + lane_section_h
 
     self._draw_box(x0, y0, card_w, total_h, GLASS_BG, border=GLASS_BORDER, radius=24.0, thickness=1.8)
@@ -815,51 +1122,53 @@ class NeoCockpitHud:
     if tbt_visible:
       x_turn = tbt["x_turn_info"]
       atc_type = tbt["atc_type"]
+      # Sleek square rounded turn-icon box (matches compact reference proportions)
       icon_box_x = x0 + 18.0
       icon_box_y = y0 + 18.0
-      icon_box_w = 132.0
-      icon_box_h = 178.0
+      icon_box_s = 94.0
       if atc_type:
-        ic_bg = rl.Color(22, 163, 74, 130) if "prepare" in atc_type else EMERALD_SOLID
-        ic_bd = EMERALD
+        ic_bg = rl.Color(22, 163, 74, 150) if "prepare" in atc_type else EMERALD_SOLID
+        ic_bd = rl.Color(134, 239, 172, 230)
       else:
-        ic_bg = rl.Color(22, 163, 74, 175) if x_turn > 0 else TILE_BG
-        ic_bd = rl.Color(134, 239, 172, 190) if x_turn > 0 else GLASS_BORDER
-      self._draw_box(icon_box_x, icon_box_y, icon_box_w, icon_box_h, ic_bg, border=ic_bd, radius=18.0, thickness=1.8)
+        ic_bg = rl.Color(22, 163, 74, 210) if x_turn > 0 else TILE_BG
+        ic_bd = rl.Color(134, 239, 172, 215) if x_turn > 0 else GLASS_BORDER
+      self._draw_box(icon_box_x, icon_box_y, icon_box_s, icon_box_s, ic_bg, border=ic_bd, radius=20.0, thickness=2.0)
 
       if x_turn > 0:
-        hud._draw_turn_icon(x_turn, int(icon_box_x + icon_box_w * 0.5), int(icon_box_y + 72.0), 112)
+        hud._draw_turn_icon(x_turn, int(icon_box_x + icon_box_s * 0.5), int(icon_box_y + icon_box_s * 0.5), 76)
+
+      rx = icon_box_x + icon_box_s + 20.0
+      # Row 1: Huge emerald turn distance on left + ATC chip on right
       dist_txt = hud._format_turn_distance_text(tbt["x_dist_to_turn"])
       if dist_txt:
-        self._draw_text(dist_txt, icon_box_x + icon_box_w * 0.5, icon_box_y + icon_box_h - 12.0,
-                        29.0, TEXT_PRIMARY, hud._font_bold, align="center_bottom")
-
-      rx = icon_box_x + icon_box_w + 20.0
-      title_txt = tbt["tbt_main_text"] or tbt["road_name"]
+        self._draw_text(dist_txt, rx, y0 + 14.0, 44.0, EMERALD, hud._font_bold, align="left_top",
+                        border_width=1.2, shadow_offset=2.0)
       if atc_type:
         atc_lbl = "ATC 准备变道" if "prepare" in atc_type else "ATC 变道中"
-        atc_w = measure_text_cached(hud._font_display, atc_lbl, 19.0).x + 22.0
-        self._draw_chip(atc_lbl, x0 + card_w - 18.0 - atc_w, y0 + 18.0, 32.0,
-                        EMERALD_BG, EMERALD, hud._font_display, font_size=19.0, border=EMERALD, pad_x=11.0)
+        atc_w = measure_text_cached(hud._font_display, atc_lbl, 18.0).x + 22.0
+        self._draw_chip(atc_lbl, x0 + card_w - 18.0 - atc_w, y0 + 22.0, 32.0,
+                        EMERALD_BG, EMERALD, hud._font_display, font_size=18.0, border=EMERALD, pad_x=11.0)
+
+      # Row 2: Road name / TBT title
+      title_txt = tbt["tbt_main_text"] or tbt["road_name"]
       if title_txt:
-        self._draw_text(title_txt, rx, y0 + 19.0, 30.0, TEXT_PRIMARY, hud._font_display, align="left_top")
+        self._draw_text(title_txt, rx, y0 + 62.0, 25.0, TEXT_PRIMARY, hud._font_display, align="left_top")
 
-      eta_txt = hud._format_eta_text(tbt["n_go_pos_time"])
+      # Row 3: Compact combined remaining distance + ETA on one clean muted line
       go_dist_txt = hud._format_go_pos_distance_text(tbt["n_go_pos_dist"])
-      if eta_txt:
-        self._draw_text(eta_txt, rx, y0 + 72.0, 34.0, EMERALD, hud._font_bold, align="left_top")
-      if go_dist_txt:
-        self._draw_text(go_dist_txt, rx, y0 + 116.0, 32.0, TEXT_PRIMARY, hud._font_bold, align="left_top")
+      eta_txt = hud._format_eta_text(tbt["n_go_pos_time"])
+      meta_parts = [p for p in (f"剩 {go_dist_txt}" if go_dist_txt else "", eta_txt) if p]
+      if meta_parts:
+        self._draw_text(" · ".join(meta_parts), rx, y0 + 96.0, 19.0, TEXT_MUTED, hud._font_display, align="left_top")
 
-      if tbt["sdi_descr"]:
-        self._draw_chip(tbt["sdi_descr"], rx, y0 + 158.0, 36.0, EMERALD_SOLID, TEXT_PRIMARY,
-                        hud._font_display, font_size=22.0, pad_x=12.0)
-      elif tbt["road_name"] and tbt["road_name"] != title_txt:
-        self._draw_text(tbt["road_name"], rx, y0 + 162.0, 25.0, TEXT_MUTED, hud._font_display, align="left_top")
+      # Optional Row 4: SDI speed camera / traffic monitor green pill when active
+      if has_sdi:
+        self._draw_chip(tbt["sdi_descr"], rx, y0 + 122.0, 28.0, EMERALD_SOLID, TEXT_PRIMARY,
+                        hud._font_display, font_size=18.0, pad_x=10.0)
 
     if tbt_visible and lane_visible:
-      div_y = int(y0 + tbt_section_h + 4.0)
-      rl.draw_rectangle(int(x0 + 20.0), div_y, int(card_w - 40.0), 1, rl.Color(255, 255, 255, 36))
+      div_y = int(y0 + tbt_section_h + 3.0)
+      rl.draw_rectangle(int(x0 + 18.0), div_y, int(card_w - 36.0), 1, rl.Color(255, 255, 255, 36))
 
     if lane_visible:
       lane_y = y0 + tbt_section_h + divider_h
@@ -869,10 +1178,10 @@ class NeoCockpitHud:
       etc_info = lane_info["etc_info"]
 
       lanes_area_x = x0 + 18.0
-      lanes_area_w = card_w - 154.0
+      lanes_area_w = card_w - 172.0
       gap = 8.0
-      cell_w = min(62.0, (lanes_area_w - gap * max(0, count - 1)) / max(1, count))
-      cell_h = 68.0
+      cell_w = min(56.0, (lanes_area_w - gap * max(0, count - 1)) / max(1, count))
+      cell_h = 60.0
       cell_y = lane_y + (lane_section_h - cell_h) * 0.5 - 2.0
 
       for idx in range(count):
@@ -882,28 +1191,26 @@ class NeoCockpitHud:
         is_available = (turn_code is not None and 0 < turn_code <= 0x3F and
                         0 < avail_val <= 0x3F and not (avail_val & ~turn_code))
         if is_available and 0 <= etc_val <= 0xFF and (etc_val & 0x80):
-          fill = rl.Color(34, 197, 94, 210)
+          fill = rl.Color(34, 197, 94, 215)
           outline = rl.Color(134, 239, 172, 245)
           arrow_col = TEXT_PRIMARY
         elif is_available:
-          fill = rl.Color(59, 130, 246, 185)
+          fill = rl.Color(59, 130, 246, 195)
           outline = rl.Color(147, 197, 253, 240)
           arrow_col = TEXT_PRIMARY
         else:
-          fill = rl.Color(71, 85, 105, 150)
-          outline = rl.Color(148, 163, 184, 155)
-          arrow_col = rl.Color(203, 213, 225, 165)
+          fill = rl.Color(71, 85, 105, 145)
+          outline = rl.Color(148, 163, 184, 150)
+          arrow_col = rl.Color(203, 213, 225, 155)
 
         cx = lanes_area_x + idx * (cell_w + gap)
         self._draw_box(cx, cell_y, cell_w, cell_h, fill, border=outline, radius=11.0, thickness=1.8)
         if turn_code is None:
           arrow_col = rl.Color(arrow_col.r, arrow_col.g, arrow_col.b, min(arrow_col.a, 140))
-        hud._draw_lane_arrow(turn_code, cx + cell_w * 0.5, cell_y + cell_h * 0.5, min(cell_w, cell_h) * 0.64, arrow_col)
+        hud._draw_lane_arrow(turn_code, cx + cell_w * 0.5, cell_y + cell_h * 0.5, min(cell_w, cell_h) * 0.62, arrow_col)
 
-      self._draw_text("推荐车道", x0 + card_w - 20.0, lane_y + 14.0, 17.0, TEXT_DIM,
-                      hud._font_display, align="right_top")
-      self._draw_text(f"- / {count} 道", x0 + card_w - 20.0, lane_y + 39.0, 27.0, TEXT_PRIMARY,
-                      hud._font_bold, align="right_top")
+      self._draw_text(f"推荐 -/{count} 道", x0 + card_w - 20.0, lane_y + lane_section_h * 0.5 - 2.0,
+                      22.0, TEXT_PRIMARY, hud._font_semi_bold, align="right_center")
 
   # ------------------------------------------------------------------ 5. Bottom-Right TPMS + Interactive Exp Car Card
   @staticmethod
